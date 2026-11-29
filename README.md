@@ -232,6 +232,7 @@ rotation) and `ops-incident`. They are installed only with `./install.sh --ops`.
 | `orchestra-worker artifact <id>` | collect a task's report, diff and proofs as an artifact (`--local`, `--open`) |
 | `orchestra-worker clean` / `history` | archive and remove landed worktrees / every task's runs, tokens and cost |
 | `orchestra-worker doctor` / `guide --list` / `guide <name> --toc` | check the setup / read a guide a piece at a time |
+| `orchestra-worker profile [name]` | show or switch the model profile (model+key pair) in the user config |
 | `orchestra-task lint` | the mechanical half of the definition of ready |
 
 Exit codes: `0` ok · `2` refused or misconfigured · `3` a disallowed model answered · `4` no valid report ·

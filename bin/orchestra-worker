@@ -31,6 +31,7 @@
 #   orchestra-worker decide report [--json]   Jev against your calls
 #   orchestra-worker doctor                   check the setup: sandbox, harness, key, model, base, gate
 #   orchestra-worker guide [--list | <name> [--toc | --section <n|text> | --cat]]   guides, a piece at a time
+#   orchestra-worker profile [name]   show or switch the model profile (model+key pair) in the user config
 #
 # prove runs the landing gate and the task's `proof:` checks in the worktree (outside the sandbox) and records one
 # line per check, bound to a hash of the exact code. land rebases, squashes, proves that code and pushes, with
@@ -65,8 +66,9 @@ main() {
     decide) cmd_decide "$here" "$@" ;;
     doctor) cmd_doctor "$here" "$@" ;;
     guide|docs) cmd_guide "$here" "$@" ;;
+    profile) cmd_profile "$here" "$@" ;;
     -h|--help|help|"") sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; return 0 ;;
-    *) die "unknown command: $cmd (try: run, status, watch, review, scout, decide, prove, land, clean, history, doctor, guide)" ;;
+    *) die "unknown command: $cmd (try: run, status, watch, review, scout, decide, prove, land, clean, history, doctor, guide, profile)" ;;
   esac
 }
 
@@ -959,6 +961,85 @@ cmd_lessons() {
   python3 -I "$here/lib/review.py" --task "$task" --worktree "$wt" --base "$ORCHESTRA_BASE" \
     --spec "$(spec_file "$wt" "$task")" --generated "$ORCHESTRA_GENERATED" --checks "$(checks "$wt" "$task")" \
     --tree "$(work_tree "$wt")" --json | python3 -I "$here/lib/lessons.py" --task "$task"
+}
+
+# cmd_profile: show the active model profile (ORCHESTRA_MODEL_PROFILE), or switch the default in the user config.
+# A profile is the model+key pair a case block in config.env maps it to. It needs no git repository and no working
+# model, never runs ORCHESTRA_KEY_CMD, and never prints a key.
+cmd_profile() {
+  local here=$1; shift
+  local env_profile=${ORCHESTRA_MODEL_PROFILE:-}
+  local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=""
+  ORCHESTRA_NEEDS_MODEL=0 load_config "${repo:-/nonexistent-orchestra}"
+  local g="${XDG_CONFIG_HOME:-$HOME/.config}/orchestra/config.env"
+
+  if [ $# -eq 0 ]; then
+    if [ -n "${ORCHESTRA_MODEL_PROFILE:-}" ]; then
+      local suffix=""
+      [ -z "$env_profile" ] || suffix=" (environment overrides the file)"
+      printf 'profile: %s%s\n' "$ORCHESTRA_MODEL_PROFILE" "$suffix"
+    else
+      printf 'profile: none (ORCHESTRA_MODEL is set directly)\n'
+    fi
+    printf 'model:   %s\n' "${ORCHESTRA_MODEL:-<unset>}"
+    return 0
+  fi
+  [ $# -eq 1 ] || die "usage: orchestra-worker profile [name]"
+  local name=$1
+  [[ $name =~ ^[A-Za-z0-9_-]+$ ]] || die "invalid profile name '$name'"
+  [ -f "$g" ] || die "no user config at $g (copy config/config.example.env to start one)"
+  g=$(realpath "$g")
+
+  # Exactly one default line of the ${ORCHESTRA_MODEL_PROFILE:-name} form may be rewritten; anything else is the
+  # config author's structure and is left untouched.
+  local pat='^ORCHESTRA_MODEL_PROFILE=\$\{ORCHESTRA_MODEL_PROFILE:-[A-Za-z0-9_-]+\}$'
+  local matches count
+  matches=$(grep -nE "$pat" "$g" || true)
+  count=0
+  [ -z "$matches" ] || count=$(printf '%s\n' "$matches" | wc -l | tr -d ' ')
+  [ "$count" = 1 ] \
+    || die "the ORCHESTRA_MODEL_PROFILE default line is missing or not the \${ORCHESTRA_MODEL_PROFILE:-name} form in $g; see the model-profiles block in config/config.example.env"
+  local ln="${matches%%:*}" line="${matches#*:}" old
+  old=$(printf '%s\n' "$line" | sed -E 's/^ORCHESTRA_MODEL_PROFILE=\$\{ORCHESTRA_MODEL_PROFILE:-([A-Za-z0-9_-]+)\}$/\1/')
+
+  # Validate the model the candidate profile produces, in a subshell that sees only the user config: an unknown
+  # profile must not inherit the parent's ORCHESTRA_MODEL and validate falsely.
+  local validated m allow
+  validated=$(
+    unset ORCHESTRA_MODEL ORCHESTRA_ALLOWED_MODELS
+    export ORCHESTRA_MODEL_PROFILE="$name"
+    # shellcheck disable=SC1090  # the user's config path is not known statically
+    . "$g" >/dev/null 2>&1
+    printf '%s\n%s' "${ORCHESTRA_MODEL:-}" "${ORCHESTRA_ALLOWED_MODELS:-}"
+  ) || true
+  m=${validated%%$'\n'*}
+  allow=${validated#*$'\n'}
+  [ -n "$allow" ] || allow=$m
+  [ -n "$m" ] || die "unknown model profile '$name' (profiles are the case labels in $g)"
+  local member=0 a
+  local -a allowed=()
+  IFS=', ' read -r -a allowed <<< "$allow"
+  for a in "${allowed[@]}"; do [ "$a" = "$m" ] && { member=1; break; }; done
+  [ "$member" = 1 ] || die "profile '$name' produces model '$m', which is not in ORCHESTRA_ALLOWED_MODELS"
+
+  if [ "$old" = "$name" ]; then
+    printf 'profile: %s (already the default)\n' "$name"
+    printf 'model:   %s\n' "$m"
+    [ -z "$env_profile" ] || printf 'note: ORCHESTRA_MODEL_PROFILE=%s in the environment still overrides this file\n' "$env_profile"
+    return 0
+  fi
+
+  # Rewrite only the default line, atomically: a temp file in the same directory, the original mode, then mv.
+  local mode tmp
+  mode=$(stat -c %a "$g")
+  tmp=$(mktemp "$(dirname "$g")/.config.env.XXXXXX")
+  sed "${ln}s|.*|ORCHESTRA_MODEL_PROFILE=\${ORCHESTRA_MODEL_PROFILE:-${name}}|" "$g" > "$tmp" \
+    || { rm -f "$tmp"; die "could not rewrite $g"; }
+  chmod "$mode" "$tmp"
+  mv "$tmp" "$g"
+  printf 'profile: %s -> %s\n' "$old" "$name"
+  printf 'model:   %s\n' "$m"
+  [ -z "$env_profile" ] || printf 'note: ORCHESTRA_MODEL_PROFILE=%s in the environment still overrides this file\n' "$env_profile"
 }
 
 # cmd_doctor: check everything a run depends on, before a run finds out. Never prints the API key: only its length
