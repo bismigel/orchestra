@@ -29,7 +29,11 @@ main() {
     local l; for l in "$skills"/*; do
       [ -L "$l" ] && case "$(readlink "$l")" in "$here"/skills/*) rm -f "$l" ;; esac
     done
-    echo "removed the CLI and skill links; your config in $cfg is kept"
+    for l in "$HOME/.claude/commands/orchestra.md" "$HOME/.pi/agent/prompts/orchestra.md" \
+             "$HOME/.gemini/commands/orchestra.toml"; do
+      [ -L "$l" ] && case "$(readlink "$l")" in "$here"/commands/*) rm -f "$l" ;; esac
+    done
+    echo "removed the CLI, skill and command links; your config in $cfg is kept"
     return
   fi
   mkdir -p "$bin" "$cfg" "$skills"
@@ -56,6 +60,23 @@ main() {
     linked+=("$name")
   done
   for name in "${linked[@]}"; do names="$names $name"; done
+  # /orchestra settings command for each harness present on this machine.
+  local cmd_lines=""
+  mkdir -p "$HOME/.claude/commands"
+  ln -sfn "$here/commands/claude-code/orchestra.md" "$HOME/.claude/commands/orchestra.md"
+  cmd_lines="  Claude Code command: $HOME/.claude/commands/orchestra.md"
+  if [ -d "$HOME/.pi/agent" ]; then
+    mkdir -p "$HOME/.pi/agent/prompts"
+    ln -sfn "$here/commands/pi/orchestra.md" "$HOME/.pi/agent/prompts/orchestra.md"
+    cmd_lines="$cmd_lines
+  pi command: $HOME/.pi/agent/prompts/orchestra.md"
+  fi
+  if [ -d "$HOME/.gemini" ]; then
+    mkdir -p "$HOME/.gemini/commands"
+    ln -sfn "$here/commands/agy/orchestra.toml" "$HOME/.gemini/commands/orchestra.toml"
+    cmd_lines="$cmd_lines
+  agy command: $HOME/.gemini/commands/orchestra.toml"
+  fi
   if [ ! -f "$cfg/config.env" ]; then
     cp "$here/config/config.example.env" "$cfg/config.env"
     echo "wrote $cfg/config.env: set ORCHESTRA_MODEL, ORCHESTRA_KEY_ENV and ORCHESTRA_KEY_CMD"
@@ -71,6 +92,7 @@ installed:
   $bin/orchestra-worker -> $here/bin/orchestra-worker
   $bin/orchestra-task   -> $here/bin/orchestra-task
   Claude Code skills in $skills:$names
+$cmd_lines
 To make every Claude Code session use it, add to ~/.claude/CLAUDE.md:
   - Delegate mechanical coding work with the orchestra skill: I decide (design, rules, risky test cases) and review;
     workers (orchestra-worker) only implement settled specs. Never delegate judgment calls.

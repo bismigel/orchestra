@@ -253,6 +253,12 @@ closer look (`orchestra-worker decide`); it can only raise attention, and is off
 [docs/jev.md](docs/jev.md).
 Other orchestrators: reference `docs/orchestrator-guide.md` from their `AGENTS.md`.
 
+### /orchestra from pi, Claude Code and agy
+`install.sh` also links the `/orchestra` settings command into each harness present:
+`~/.claude/commands/orchestra.md`, `~/.pi/agent/prompts/orchestra.md` (pi: run `/reload` after installing),
+`~/.gemini/commands/orchestra.toml` (agy). Bare `/orchestra` reports the worker profile and running workers,
+`/orchestra profile [name]` shows or switches the model profile, `/orchestra doctor` checks the setup.
+
 ## Status
 Early and evolving: the commands above, the report schema and the config keys are meant to stay stable while the
 inside improves. Planned: more harness adapters ([#3](https://github.com/bismigel/orchestra/issues/3)), macOS
