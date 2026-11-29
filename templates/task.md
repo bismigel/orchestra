@@ -4,6 +4,7 @@ title: Imperative title
 status: draft            # draft | ready | done (done = a commit "Txx: …" on the base branch)
 depends: none            # task ids, space-separated
 delegation: worker       # worker | split | orchestrator
+# artifact: visual     # optional: publish a context artifact (embeds referenced wireframes); omit for text-only tasks
 # wave: 1            # optional: groups the task into a forge milestone (wave-<w>) on board sync
 # ops profile only:
 # risk: low              # low | medium | high (datapath, storage, edge, auth, deletes = high)

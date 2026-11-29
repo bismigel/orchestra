@@ -402,10 +402,12 @@ PY
   # ---- 11. A context artifact is published and linked from the issue body --------------------------------------
   fake_stop
   local ART_REPO="$TMP/repo-art"
-  mkdir -p "$ART_REPO/docs/work/tasks" "$ART_REPO/src"
+  mkdir -p "$ART_REPO/docs/work/tasks" "$ART_REPO/docs/plan/wireframes" "$ART_REPO/src"
   git init -q -b main "$ART_REPO"
   git -C "$ART_REPO" config user.email t@t
   git -C "$ART_REPO" config user.name t
+  printf '<!doctype html><html><body><h1>Context wireframe one</h1></body></html>\n' \
+    > "$ART_REPO/docs/plan/wireframes/ctx.html"
   cat > "$ART_REPO/docs/work/tasks/A1-context.md" <<'TASK'
 ---
 id: A1
@@ -413,11 +415,13 @@ title: Linked context task
 status: ready
 depends: none
 delegation: worker
+artifact: visual
 wave: 1
 ---
 ## Goal
 
-A task whose full context is one linked artifact.
+A distinctive-spec-goal-marker shown only in the spec.
+See the wireframe `docs/plan/wireframes/ctx.html`.
 ## Owns
 - `src/thing.py` (new)
 ## Acceptance
@@ -472,7 +476,10 @@ PY
     || bad "the published context artifact or its issue link is wrong"
   exists "$ART_LOCAL" "the context artifact local copy exists"
   file_has "$ART_LOCAL" "Linked context task" "the local copy renders the task title"
-  file_has "$ART_LOCAL" "src/thing.py" "the local copy renders the spec"
+  file_has "$ART_LOCAL" '<h2>Wireframes</h2>' "the local copy shows the Wireframes section"
+  file_has "$ART_LOCAL" 'Context wireframe one' "the local copy embeds the wireframe"
+  file_lacks "$ART_LOCAL" "distinctive-spec-goal-marker" "the local copy does not duplicate the spec text"
+  file_lacks "$ART_LOCAL" "Context bundle" "the local copy has no context bundle section"
   art_token_absent context11 "$ART_REPO" "$ART_STATE" "$ART_FORGE_LOG" "$ART_REQUESTS"
 
   # ---- 12. An unchanged re-sync uploads no artifact and writes no issue -----------------------------------------
@@ -491,12 +498,32 @@ PY
     || bad "unchanged re-sync rewrote board.json"
   art_token_absent context12 "$ART_REPO" "$ART_STATE" "$ART_FORGE_LOG" "$ART_REQUESTS"
 
-  # ---- 13. Changed spec text commits a new_version against the current version and PATCHes the issue -------------
-  printf '\nAn added context line changes the spec.\n' >> "$ART_REPO/docs/work/tasks/A1-context.md"
+  # ---- 13. Only a wireframe change republishes: a spec-text edit does not, a wireframe edit makes a new_version --
+  printf '\nAn added spec-only line must not republish the artifact.\n' >> "$ART_REPO/docs/work/tasks/A1-context.md"
+  : > "$ART_REQUESTS"
+  : > "$ART_FORGE_LOG"
+  board "$ART_REPO" "$OUT/art13spec.out" "$OUT/art13spec.err" "${ART_ENV[@]}" -- sync
+  check_rc 0 "a spec-only change sync exits 0" "$?"
+  [ "$(requests "$ART_REQUESTS")" = 0 ] && ok "a spec-text-only change republishes no artifact" \
+    || bad "a spec-text-only change made $(requests "$ART_REQUESTS") artifact requests"
+  file_has "$OUT/art13spec.out" "A1: issue #1 unchanged (ready)" "a spec-text-only change leaves the issue unchanged"
+  python3 -I - "$ART_REPO/docs/work/board.json" "$ART_LOCAL" <<'PY'
+import json, sys
+board = json.load(open(sys.argv[1], encoding="utf-8"))
+a1 = board["tasks"]["A1"]
+assert a1["artifact_version"] == "fake-version-1", a1
+local = open(sys.argv[2], encoding="utf-8").read()
+assert "An added spec-only line must not republish the artifact." not in local, local
+assert "distinctive-spec-goal-marker" not in local, local
+PY
+  [ "$?" = 0 ] && ok "a spec-text-only change keeps the published version and leaves the artifact visual-only" \
+    || bad "a spec-text-only change published a new version or leaked spec text"
+  printf '<!doctype html><html><body><h1>Context wireframe two</h1></body></html>\n' \
+    > "$ART_REPO/docs/plan/wireframes/ctx.html"
   : > "$ART_REQUESTS"
   : > "$ART_FORGE_LOG"
   board "$ART_REPO" "$OUT/art13.out" "$OUT/art13.err" "${ART_ENV[@]}" -- sync
-  check_rc 0 "changed context sync exits 0" "$?"
+  check_rc 0 "a changed wireframe sync exits 0" "$?"
   python3 -I - "$ART_REQUESTS" "$ART_FORGE_LOG" "$ART_REPO/docs/work/board.json" "$ART_REVIEW_URL" <<'PY'
 import json, sys
 requests, forge_log, board_path, want_url = sys.argv[1:]
@@ -514,9 +541,10 @@ a1 = board["tasks"]["A1"]
 assert a1["artifact_version"] == "fake-version-2", a1
 assert a1["artifact_url"] == want_url, a1
 PY
-  [ "$?" = 0 ] && ok "a changed spec publishes a new_version and PATCHes the issue" \
-    || bad "the changed-spec new_version or issue PATCH is wrong"
-  file_has "$ART_LOCAL" "An added context line changes the spec." "the local copy is refreshed in place"
+  [ "$?" = 0 ] && ok "a changed wireframe publishes a new_version and PATCHes the issue" \
+    || bad "the changed-wireframe new_version or issue PATCH is wrong"
+  file_has "$ART_LOCAL" 'Context wireframe two' "the local copy is refreshed in place"
+  file_lacks "$ART_LOCAL" 'Context wireframe one' "the old wireframe is gone from the local copy"
   art_token_absent context13 "$ART_REPO" "$ART_STATE" "$ART_FORGE_LOG" "$ART_REQUESTS"
 
   # ---- 14. A publish failure warns, still creates the issue, and names the local fallback copy -------------------
@@ -533,6 +561,7 @@ title: Unpublished context task
 status: ready
 depends: none
 delegation: worker
+artifact: visual
 ---
 ## Goal
 
@@ -573,6 +602,7 @@ PY
   [ "$?" = 0 ] && ok "a publish failure still creates the issue and points at the local copy" \
     || bad "the publish-failure fallback is wrong"
   exists "$FAIL_LOCAL" "the failed publish keeps the local context copy"
+  file_has "$FAIL_LOCAL" "(no visual content referenced)" "a visual task without wireframes shows the muted note"
   art_token_absent context14 "$FAIL_REPO" "$FAIL_STATE" "$FAIL_FORGE_LOG"
 
   # ---- 15. --no-artifact makes zero artifact requests and says (not published) ---------------------------------
@@ -589,6 +619,7 @@ title: No artifact task
 status: ready
 depends: none
 delegation: worker
+artifact: visual
 ---
 ## Goal
 
@@ -629,6 +660,328 @@ PY
   [ ! -e "$NO_LOCAL" ] && ok "--no-artifact writes no local context copy" \
     || bad "--no-artifact wrote $NO_LOCAL"
   art_token_absent context15 "$NO_REPO" "$NO_STATE" "$NO_FORGE_LOG" "$ART_REQUESTS"
+
+  # ---- 16. A text-only task publishes no artifact and says (not published) ------------------------------------
+  fake_stop
+  fake_art_stop
+  local T16_REPO="$TMP/repo-text-only"
+  local T16_ARTIFACTS="$TMP/artifacts-text-only"
+  mkdir -p "$T16_REPO/docs/work/tasks" "$T16_REPO/src"
+  git init -q -b main "$T16_REPO"
+  git -C "$T16_REPO" config user.email t@t
+  git -C "$T16_REPO" config user.name t
+  cat > "$T16_REPO/docs/work/tasks/T16-text.md" <<'TASK'
+---
+id: T16
+title: Text only task
+status: ready
+depends: none
+delegation: worker
+---
+## Goal
+
+A backend change with no visual aid.
+## Owns
+- `src/text.py` (new)
+## Acceptance
+- proof: `true`
+## Out of scope
+Nothing.
+TASK
+  git -C "$T16_REPO" add -A
+  git -C "$T16_REPO" commit -qm init
+  local T16_STATE="$TMP/text-forge-state.json"
+  local T16_FORGE_LOG="$TMP/text-forge-log.jsonl"
+  : > "$T16_FORGE_LOG"
+  fake_start forgejo "$T16_STATE" "$T16_FORGE_LOG" "$TOKEN"
+  git -C "$T16_REPO" remote add origin "$FORGE_URL/owner/repo.git"
+  local T16_REQUESTS="$TMP/text-requests.jsonl"
+  : > "$T16_REQUESTS"
+  fake_art_start "$T16_REQUESTS"
+  local T16_ENV=("ORCHESTRA_BOARD=forgejo" "ORCHESTRA_FORGE_URL=$FORGE_URL" "ORCHESTRA_FORGE_TOKEN_CMD=$TOKEN_CMD"
+    "ORCHESTRA_ARTIFACT_SERVER_ORIGIN=http://127.0.0.1:$ART_PORT" "ORCHESTRA_ARTIFACT_TOKEN_CMD=$ART_TOKEN_CMD"
+    "ORCHESTRA_ARTIFACTS_DIR=$T16_ARTIFACTS")
+  local T16_LOCAL="$T16_ARTIFACTS/owner_repo/context/T16/index.html"
+  board "$T16_REPO" "$OUT/art16dry.out" "$OUT/art16dry.err" "${T16_ENV[@]}" -- sync --dry-run
+  file_has "$OUT/art16dry.out" "T16: create" "dry-run plans a text-only task without +artifact"
+  file_lacks "$OUT/art16dry.out" "T16: create +artifact" "dry-run marks no artifact for a text-only task"
+  board "$T16_REPO" "$OUT/art16.out" "$OUT/art16.err" "${T16_ENV[@]}" -- sync
+  check_rc 0 "text-only sync exits 0" "$?"
+  [ "$(requests "$T16_REQUESTS")" = 0 ] && ok "a text-only task makes zero artifact requests" \
+    || bad "a text-only task made $(requests "$T16_REQUESTS") artifact requests"
+  [ ! -e "$T16_LOCAL" ] && ok "a text-only task writes no local context copy" \
+    || bad "a text-only task wrote $T16_LOCAL"
+  python3 -I - "$T16_STATE" "$T16_REPO/docs/work/board.json" <<'PY'
+import json, sys
+state_path, board_path = sys.argv[1:]
+state = json.load(open(state_path, encoding="utf-8"))
+assert len(state["issues"]) == 1, state["issues"]
+assert "Context: (not published)" in state["issues"][0]["body"], state["issues"][0]["body"]
+entry = json.load(open(board_path, encoding="utf-8"))["tasks"]["T16"]
+for key in ("artifact_url", "artifact_id", "artifact_version", "context_hash"):
+    assert entry[key] == "", (key, entry)
+PY
+  [ "$?" = 0 ] && ok "a text-only task has empty artifact fields and a (not published) body" \
+    || bad "the text-only board entry or issue body is wrong"
+  art_token_absent context16 "$T16_REPO" "$T16_STATE" "$T16_FORGE_LOG" "$T16_REQUESTS"
+
+  # ---- 17. A referenced existing wireframe publishes an artifact that embeds it ---------------------------------
+  fake_stop
+  fake_art_stop
+  local T17_REPO="$TMP/repo-wireframe"
+  local T17_ARTIFACTS="$TMP/artifacts-wireframe"
+  mkdir -p "$T17_REPO/docs/work/tasks" "$T17_REPO/docs/plan/wireframes" "$T17_REPO/src"
+  git init -q -b main "$T17_REPO"
+  git -C "$T17_REPO" config user.email t@t
+  git -C "$T17_REPO" config user.name t
+  printf '<!doctype html><html><body><h1>Wireframe W</h1></body></html>\n' \
+    > "$T17_REPO/docs/plan/wireframes/w.html"
+  cat > "$T17_REPO/docs/work/tasks/T17-visual.md" <<'TASK'
+---
+id: T17
+title: Wireframe task
+status: ready
+depends: none
+delegation: worker
+---
+## Goal
+
+Implement the screen shown in `docs/plan/wireframes/w.html`.
+## Owns
+- `src/visual.py` (new)
+## Acceptance
+- proof: `true`
+## Out of scope
+Nothing.
+TASK
+  git -C "$T17_REPO" add -A
+  git -C "$T17_REPO" commit -qm init
+  local T17_STATE="$TMP/wireframe-forge-state.json"
+  local T17_FORGE_LOG="$TMP/wireframe-forge-log.jsonl"
+  : > "$T17_FORGE_LOG"
+  fake_start forgejo "$T17_STATE" "$T17_FORGE_LOG" "$TOKEN"
+  git -C "$T17_REPO" remote add origin "$FORGE_URL/owner/repo.git"
+  local T17_REQUESTS="$TMP/wireframe-requests.jsonl"
+  : > "$T17_REQUESTS"
+  fake_art_start "$T17_REQUESTS"
+  local T17_ENV=("ORCHESTRA_BOARD=forgejo" "ORCHESTRA_FORGE_URL=$FORGE_URL" "ORCHESTRA_FORGE_TOKEN_CMD=$TOKEN_CMD"
+    "ORCHESTRA_ARTIFACT_SERVER_ORIGIN=http://127.0.0.1:$ART_PORT" "ORCHESTRA_ARTIFACT_TOKEN_CMD=$ART_TOKEN_CMD"
+    "ORCHESTRA_ARTIFACTS_DIR=$T17_ARTIFACTS")
+  local T17_LOCAL="$T17_ARTIFACTS/owner_repo/context/T17/index.html"
+  board "$T17_REPO" "$OUT/art17dry.out" "$OUT/art17dry.err" "${T17_ENV[@]}" -- sync --dry-run
+  file_has "$OUT/art17dry.out" "T17: create +artifact" "dry-run marks a referenced-wireframe task as +artifact"
+  [ "$(requests "$T17_REQUESTS")" = 0 ] && ok "dry-run makes zero artifact requests" \
+    || bad "dry-run made $(requests "$T17_REQUESTS") artifact requests"
+  board "$T17_REPO" "$OUT/art17.out" "$OUT/art17.err" "${T17_ENV[@]}" -- sync
+  check_rc 0 "a referenced wireframe sync exits 0" "$?"
+  [ "$(requests "$T17_REQUESTS")" = 3 ] && ok "a referenced wireframe publishes an artifact" \
+    || bad "a referenced wireframe made $(requests "$T17_REQUESTS") artifact requests, want 3"
+  exists "$T17_LOCAL" "the wireframe context artifact local copy exists"
+  file_has "$T17_LOCAL" '<h2>Wireframes</h2>' "the local copy has a Wireframes section"
+  file_has "$T17_LOCAL" '<iframe sandbox="" srcdoc="&lt;!doctype html&gt;' \
+    "the local copy embeds the wireframe escaped in a sandboxed iframe"
+  file_has "$T17_LOCAL" 'Wireframe W' "the local copy carries the wireframe content"
+  file_lacks "$T17_LOCAL" 'Implement the screen shown in' "the local copy does not duplicate the spec goal"
+  python3 -I - "$T17_STATE" "$T17_REPO/docs/work/board.json" <<'PY'
+import json, sys
+state_path, board_path = sys.argv[1:]
+state = json.load(open(state_path, encoding="utf-8"))
+assert len(state["issues"]) == 1, state["issues"]
+body = state["issues"][0]["body"]
+assert "Context: (not published)" not in body, body
+assert "Context: http://" in body, body
+entry = json.load(open(board_path, encoding="utf-8"))["tasks"]["T17"]
+assert entry["artifact_url"].startswith("http://"), entry
+assert len(entry["context_hash"]) == 64, entry
+PY
+  [ "$?" = 0 ] && ok "an auto-opted-in wireframe task links a published artifact" \
+    || bad "the wireframe task artifact link or board entry is wrong"
+  art_token_absent context17 "$T17_REPO" "$T17_STATE" "$T17_FORGE_LOG" "$T17_REQUESTS"
+
+  # ---- 18. artifact: none opts out even when the spec references a wireframe ------------------------------------
+  fake_stop
+  fake_art_stop
+  local T18_REPO="$TMP/repo-artifact-none"
+  local T18_ARTIFACTS="$TMP/artifacts-artifact-none"
+  mkdir -p "$T18_REPO/docs/work/tasks" "$T18_REPO/docs/plan/wireframes" "$T18_REPO/src"
+  git init -q -b main "$T18_REPO"
+  git -C "$T18_REPO" config user.email t@t
+  git -C "$T18_REPO" config user.name t
+  printf '<!doctype html><html><body><h1>Wireframe W</h1></body></html>\n' \
+    > "$T18_REPO/docs/plan/wireframes/w.html"
+  cat > "$T18_REPO/docs/work/tasks/T18-none.md" <<'TASK'
+---
+id: T18
+title: Opted-out task
+status: ready
+depends: none
+delegation: worker
+artifact: none
+---
+## Goal
+
+Implement the screen shown in `docs/plan/wireframes/w.html` without an artifact.
+## Owns
+- `src/none.py` (new)
+## Acceptance
+- proof: `true`
+## Out of scope
+Nothing.
+TASK
+  git -C "$T18_REPO" add -A
+  git -C "$T18_REPO" commit -qm init
+  local T18_STATE="$TMP/artifact-none-forge-state.json"
+  local T18_FORGE_LOG="$TMP/artifact-none-forge-log.jsonl"
+  : > "$T18_FORGE_LOG"
+  fake_start forgejo "$T18_STATE" "$T18_FORGE_LOG" "$TOKEN"
+  git -C "$T18_REPO" remote add origin "$FORGE_URL/owner/repo.git"
+  local T18_REQUESTS="$TMP/artifact-none-requests.jsonl"
+  : > "$T18_REQUESTS"
+  fake_art_start "$T18_REQUESTS"
+  local T18_ENV=("ORCHESTRA_BOARD=forgejo" "ORCHESTRA_FORGE_URL=$FORGE_URL" "ORCHESTRA_FORGE_TOKEN_CMD=$TOKEN_CMD"
+    "ORCHESTRA_ARTIFACT_SERVER_ORIGIN=http://127.0.0.1:$ART_PORT" "ORCHESTRA_ARTIFACT_TOKEN_CMD=$ART_TOKEN_CMD"
+    "ORCHESTRA_ARTIFACTS_DIR=$T18_ARTIFACTS")
+  local T18_LOCAL="$T18_ARTIFACTS/owner_repo/context/T18/index.html"
+  board "$T18_REPO" "$OUT/art18.out" "$OUT/art18.err" "${T18_ENV[@]}" -- sync
+  check_rc 0 "artifact: none sync exits 0" "$?"
+  [ "$(requests "$T18_REQUESTS")" = 0 ] && ok "artifact: none makes zero artifact requests" \
+    || bad "artifact: none made $(requests "$T18_REQUESTS") artifact requests"
+  [ ! -e "$T18_LOCAL" ] && ok "artifact: none writes no local context copy" \
+    || bad "artifact: none wrote $T18_LOCAL"
+  python3 -I - "$T18_STATE" "$T18_REPO/docs/work/board.json" <<'PY'
+import json, sys
+state_path, board_path = sys.argv[1:]
+state = json.load(open(state_path, encoding="utf-8"))
+assert len(state["issues"]) == 1, state["issues"]
+assert "Context: (not published)" in state["issues"][0]["body"], state["issues"][0]["body"]
+entry = json.load(open(board_path, encoding="utf-8"))["tasks"]["T18"]
+assert entry["artifact_url"] == "", entry
+PY
+  [ "$?" = 0 ] && ok "artifact: none beats a referenced wireframe and stays unpublished" \
+    || bad "artifact: none did not override the wireframe opt-in"
+  art_token_absent context18 "$T18_REPO" "$T18_STATE" "$T18_FORGE_LOG" "$T18_REQUESTS"
+
+  # ---- 19. --no-artifact beats artifact: visual ----------------------------------------------------------------
+  fake_stop
+  fake_art_stop
+  local T19_REPO="$TMP/repo-no-artifact-flag"
+  local T19_ARTIFACTS="$TMP/artifacts-no-artifact-flag"
+  mkdir -p "$T19_REPO/docs/work/tasks" "$T19_REPO/src"
+  git init -q -b main "$T19_REPO"
+  git -C "$T19_REPO" config user.email t@t
+  git -C "$T19_REPO" config user.name t
+  cat > "$T19_REPO/docs/work/tasks/T19-visual.md" <<'TASK'
+---
+id: T19
+title: Forced-off visual task
+status: ready
+depends: none
+delegation: worker
+artifact: visual
+---
+## Goal
+
+A visual task whose artifact is forced off.
+## Owns
+- `src/forced.py` (new)
+## Acceptance
+- proof: `true`
+## Out of scope
+Nothing.
+TASK
+  git -C "$T19_REPO" add -A
+  git -C "$T19_REPO" commit -qm init
+  local T19_STATE="$TMP/no-artifact-forge-state.json"
+  local T19_FORGE_LOG="$TMP/no-artifact-forge-log.jsonl"
+  : > "$T19_FORGE_LOG"
+  fake_start forgejo "$T19_STATE" "$T19_FORGE_LOG" "$TOKEN"
+  git -C "$T19_REPO" remote add origin "$FORGE_URL/owner/repo.git"
+  local T19_REQUESTS="$TMP/no-artifact-requests.jsonl"
+  : > "$T19_REQUESTS"
+  fake_art_start "$T19_REQUESTS"
+  local T19_ENV=("ORCHESTRA_BOARD=forgejo" "ORCHESTRA_FORGE_URL=$FORGE_URL" "ORCHESTRA_FORGE_TOKEN_CMD=$TOKEN_CMD"
+    "ORCHESTRA_ARTIFACT_SERVER_ORIGIN=http://127.0.0.1:$ART_PORT" "ORCHESTRA_ARTIFACT_TOKEN_CMD=$ART_TOKEN_CMD"
+    "ORCHESTRA_ARTIFACTS_DIR=$T19_ARTIFACTS")
+  local T19_LOCAL="$T19_ARTIFACTS/owner_repo/context/T19/index.html"
+  board "$T19_REPO" "$OUT/art19.out" "$OUT/art19.err" "${T19_ENV[@]}" -- sync --no-artifact
+  check_rc 0 "--no-artifact on a visual task exits 0" "$?"
+  [ "$(requests "$T19_REQUESTS")" = 0 ] && ok "--no-artifact beats artifact: visual with zero requests" \
+    || bad "--no-artifact on a visual task made $(requests "$T19_REQUESTS") artifact requests"
+  [ ! -e "$T19_LOCAL" ] && ok "--no-artifact on a visual task writes no local copy" \
+    || bad "--no-artifact on a visual task wrote $T19_LOCAL"
+  file_has "$T19_STATE" "Context: (not published)" "--no-artifact on a visual task says (not published)"
+  art_token_absent context19 "$T19_REPO" "$T19_STATE" "$T19_FORGE_LOG" "$T19_REQUESTS"
+
+  # ---- 20. A task that becomes text-only loses its stale artifact fields ----------------------------------------
+  fake_stop
+  fake_art_stop
+  local T20_REPO="$TMP/repo-stale-artifact"
+  local T20_ARTIFACTS="$TMP/artifacts-stale-artifact"
+  mkdir -p "$T20_REPO/docs/work/tasks" "$T20_REPO/src"
+  git init -q -b main "$T20_REPO"
+  git -C "$T20_REPO" config user.email t@t
+  git -C "$T20_REPO" config user.name t
+  cat > "$T20_REPO/docs/work/tasks/T20-stale.md" <<'TASK'
+---
+id: T20
+title: Stale artifact task
+status: ready
+depends: none
+delegation: worker
+artifact: visual
+---
+## Goal
+
+A task that starts visual.
+## Owns
+- `src/stale.py` (new)
+## Acceptance
+- proof: `true`
+## Out of scope
+Nothing.
+TASK
+  git -C "$T20_REPO" add -A
+  git -C "$T20_REPO" commit -qm init
+  local T20_STATE="$TMP/stale-forge-state.json"
+  local T20_FORGE_LOG="$TMP/stale-forge-log.jsonl"
+  : > "$T20_FORGE_LOG"
+  fake_start forgejo "$T20_STATE" "$T20_FORGE_LOG" "$TOKEN"
+  git -C "$T20_REPO" remote add origin "$FORGE_URL/owner/repo.git"
+  local T20_REQUESTS="$TMP/stale-requests.jsonl"
+  : > "$T20_REQUESTS"
+  fake_art_start "$T20_REQUESTS"
+  local T20_ENV=("ORCHESTRA_BOARD=forgejo" "ORCHESTRA_FORGE_URL=$FORGE_URL" "ORCHESTRA_FORGE_TOKEN_CMD=$TOKEN_CMD"
+    "ORCHESTRA_ARTIFACT_SERVER_ORIGIN=http://127.0.0.1:$ART_PORT" "ORCHESTRA_ARTIFACT_TOKEN_CMD=$ART_TOKEN_CMD"
+    "ORCHESTRA_ARTIFACTS_DIR=$T20_ARTIFACTS")
+  board "$T20_REPO" "$OUT/art20a.out" "$OUT/art20a.err" "${T20_ENV[@]}" -- sync
+  python3 -I - "$T20_REPO/docs/work/board.json" <<'PY'
+import json, sys
+entry = json.load(open(sys.argv[1], encoding="utf-8"))["tasks"]["T20"]
+assert entry["artifact_url"] and entry["artifact_id"] and entry["artifact_version"], entry
+assert len(entry["context_hash"]) == 64, entry
+PY
+  [ "$?" = 0 ] && ok "the fixture task starts with a published artifact" \
+    || bad "the fixture task did not publish before the opt-out"
+  sed -i 's/^artifact: visual$/artifact: none/' "$T20_REPO/docs/work/tasks/T20-stale.md"
+  : > "$T20_REQUESTS"
+  : > "$T20_FORGE_LOG"
+  board "$T20_REPO" "$OUT/art20b.out" "$OUT/art20b.err" "${T20_ENV[@]}" -- sync
+  check_rc 0 "the opted-out re-sync exits 0" "$?"
+  [ "$(requests "$T20_REQUESTS")" = 0 ] && ok "the opted-out re-sync makes zero artifact requests" \
+    || bad "the opted-out re-sync made $(requests "$T20_REQUESTS") artifact requests"
+  python3 -I - "$T20_STATE" "$T20_REPO/docs/work/board.json" <<'PY'
+import json, sys
+state_path, board_path = sys.argv[1:]
+state = json.load(open(state_path, encoding="utf-8"))
+body = state["issues"][0]["body"]
+assert "Context: (not published)" in body, body
+entry = json.load(open(board_path, encoding="utf-8"))["tasks"]["T20"]
+for key in ("artifact_url", "artifact_id", "artifact_version", "context_hash"):
+    assert entry[key] == "", (key, entry)
+PY
+  [ "$?" = 0 ] && ok "an opted-out task loses its stale artifact fields and body link" \
+    || bad "the opt-out left stale artifact fields or a stale Context link"
+  art_token_absent context20 "$T20_REPO" "$T20_STATE" "$T20_FORGE_LOG" "$T20_REQUESTS"
 
   printf 'board: %d passed, %d failed\n' "$pass" "$fail"
   [ "$fail" = 0 ]

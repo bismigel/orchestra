@@ -125,8 +125,8 @@ load_config() {
   ORCHESTRA_JEV_TIMEOUT=${ORCHESTRA_JEV_TIMEOUT:-20}
   ORCHESTRA_JEV_REDACT=${ORCHESTRA_JEV_REDACT:-}                # extra regex to remove from what Jev sees
   case "$ORCHESTRA_JEV" in off|shadow|advise) ;; *) die "ORCHESTRA_JEV must be off, shadow or advise (got '$ORCHESTRA_JEV')" ;; esac
-  ORCHESTRA_HERDR=${ORCHESTRA_HERDR:-auto}                     # auto | notify | off: herdr watch pane and notification
-  case "$ORCHESTRA_HERDR" in auto|notify|off) ;; *) die "ORCHESTRA_HERDR must be auto, notify or off (got '$ORCHESTRA_HERDR')" ;; esac
+  ORCHESTRA_HERDR=${ORCHESTRA_HERDR:-auto}                     # auto | notify | batch | off: herdr watch pane and notification
+  case "$ORCHESTRA_HERDR" in auto|notify|batch|off) ;; *) die "ORCHESTRA_HERDR must be auto, notify, batch or off (got '$ORCHESTRA_HERDR')" ;; esac
   ORCHESTRA_BOARD=${ORCHESTRA_BOARD:-auto}                     # auto | off | forgejo | github: the task board
   case "$ORCHESTRA_BOARD" in auto|off|forgejo|github) ;; *) die "ORCHESTRA_BOARD must be auto, off, forgejo or github (got '$ORCHESTRA_BOARD')" ;; esac
   ORCHESTRA_FORGE_URL=${ORCHESTRA_FORGE_URL:-}                  # forge API origin override (default: detected)
@@ -504,8 +504,15 @@ write_run_state() {
   local state=$1 task=$2 n=$3 wt=$4 model=$5 harness=$6 events=${7:-} progress=${8:-} kind=${9:-run}
   python3 -I - "$state/run.json" "$task" "$$" "$n" "$wt" "$model" "$harness" "${ORCHESTRA_PROFILE:-dev}" \
     "$events" "$progress" "$kind" <<'PYSTATE'
-import json, sys, time
+import json, os, sys, time
 path, task, pid, n, wt, model, harness, profile, events, progress, kind = sys.argv[1:]
+# run.json is <base>/<task>/.orchestra/run.json for a run and <base>/.scout/<task>/run.json for a scout: three
+# levels above it is the worktrees base, where herdr batch keeps its idle marker (not the worktree itself).
+base = os.path.dirname(os.path.dirname(os.path.dirname(path)))
+try:
+    os.remove(os.path.join(base, ".orchestra-idle"))
+except OSError:
+    pass
 json.dump({"task": task, "pid": int(pid), "run": int(n), "worktree": wt, "model": model,
            "harness": harness, "profile": profile, "kind": kind, "events": events, "progress": progress,
            "started": int(time.time()), "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
@@ -1437,31 +1444,109 @@ herdr_on() {
   command -v herdr >/dev/null 2>&1
 }
 
-# herdr_watch_pane <here> <repo> <task>: open a small sibling pane that follows the run with `watch <task>`, then
-# closes itself (`; exit`). Only ORCHESTRA_HERDR=auto. Every herdr call is bounded and its failure ignored.
+# herdr_watch_pane <here> <repo> <task>: open ONE shared sibling pane, below, that follows every running worker
+# with `watch` (no task id) and closes itself (`; exit`) when the last one finishes. The pane id is kept in a marker
+# next to the worktrees so a later run reuses it instead of splitting another pane. <task> is unused for the pane
+# content (kept for the callers). Only ORCHESTRA_HERDR=auto and batch. Every herdr call is bounded and its failure
+# ignored: herdr never changes an exit code or leaks into output.
 herdr_watch_pane() {
   local here=$1 repo=$2 task=$3
-  [ "${ORCHESTRA_HERDR:-auto}" = auto ] || return 0
+  : "$task"  # the shared pane shows all workers; the argument stays for the callers
+  case "${ORCHESTRA_HERDR:-auto}" in auto|batch) ;; *) return 0 ;; esac
   herdr_on || return 0
-  local out id
-  out=$(timeout 5 herdr pane split --current --direction down --ratio 0.3 --cwd "$repo" --no-focus 2>/dev/null) || true
-  id=$(printf '%s' "$out" | python3 -I -c 'import json,sys
+  local base marker lock
+  base="$(dirname "$repo")/$(basename "$repo")-worktrees"
+  mkdir -p "$base" 2>/dev/null || true
+  marker="$base/.orchestra-watch"
+  lock="$base/.orchestra-watch.lock"
+  (
+    command -v flock >/dev/null 2>&1 || exit 0
+    flock -x 9 || exit 0
+    local id=""
+    if [ -s "$marker" ]; then
+      id=$(cat "$marker" 2>/dev/null) || id=""
+      # A live pane is reused; a stale marker (pane closed by hand) falls through to a fresh split.
+      [ -n "$id" ] && timeout 5 herdr pane get "$id" >/dev/null 2>&1 && exit 0
+      id=""
+    fi
+    local out
+    out=$(timeout 5 herdr pane split --current --direction down --ratio 0.3 --cwd "$repo" --no-focus 2>/dev/null) || true
+    id=$(printf '%s' "$out" | python3 -I -c 'import json,sys
 
 try: print(json.load(sys.stdin)["result"]["pane"]["pane_id"])
 except Exception: pass' 2>/dev/null) || true
-  [ -n "$id" ] || return 0
-  local worker cmd
-  worker=$(printf '%q' "$here/bin/orchestra-worker")
-  cmd="$worker watch $(printf '%q' "$task"); exit"
-  timeout 5 herdr pane run "$id" "$cmd" >/dev/null 2>&1 || true
+    [ -n "$id" ] || exit 0
+    printf '%s\n' "$id" > "$marker" 2>/dev/null || true
+    local worker cmd
+    worker=$(printf '%q' "$here/bin/orchestra-worker")
+    cmd="$worker watch; exit"
+    timeout 5 herdr pane run "$id" "$cmd" >/dev/null 2>&1 || true
+    exit 0
+  ) 9>"$lock" 2>/dev/null || true
   return 0
 }
 
-# herdr_notify_end <task> <rc> <kind>: one notification when a run or a scout ends (auto and notify). A done sound
-# on success, a request sound otherwise. Failure is ignored: herdr never changes an exit code.
+# herdr_running_count <base> [<exclude-pid>]: how many worktree run.json files name a live process. A run records
+# its own pid while it is alive; its run.json is removed when the process exits, but the finishing run still counts
+# itself while it notifies, so <exclude-pid> drops (and removes) that own file first. Removing it before counting
+# also lets two workers that finish at the same time settle the batch: the last one through the lock sees zero.
+herdr_running_count() {
+  local base=$1 exclude=${2:-0}
+  python3 -I - "$base" "$exclude" <<'PYCOUNT'
+import glob, json, os, sys
+base, exclude = sys.argv[1], int(sys.argv[2] or 0)
+n = 0
+for f in glob.glob(os.path.join(base, "*", ".orchestra", "run.json")):
+    try:
+        pid = int(json.load(open(f)).get("pid", 0))
+    except (OSError, ValueError, TypeError):
+        continue
+    if pid <= 0:
+        continue
+    if pid == exclude:
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+        continue
+    try:
+        os.kill(pid, 0)
+        n += 1
+    except OSError:
+        pass
+print(n)
+PYCOUNT
+}
+
+# herdr_notify_batch: with ORCHESTRA_HERDR=batch, one notification for the whole batch. It fires only when no
+# other worker is alive and the idle marker is absent, then leaves the marker so later exits stay quiet; a new
+# run removes the marker (write_run_state) to re-arm the next batch. The lock and marker are dotfiles in the
+# worktrees base directory, never in a repository. Every failure here is ignored.
+herdr_notify_batch() {
+  herdr_on || return 0
+  local repo base
+  repo=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
+  base="$(dirname "$repo")/$(basename "$repo")-worktrees"
+  mkdir -p "$base" 2>/dev/null || true
+  (
+    command -v flock >/dev/null 2>&1 || exit 0
+    flock -x 9 || exit 0
+    [ "$(herdr_running_count "$base" "$$")" = 0 ] || exit 0
+    [ ! -e "$base/.orchestra-idle" ] || exit 0
+    : > "$base/.orchestra-idle" 2>/dev/null || exit 0
+    timeout 5 herdr notification show "orchestra: all workers done" \
+      --body "next: orchestra-worker status" --sound "done" >/dev/null 2>&1 || true
+  ) 9>"$base/.orchestra-notify.lock" 2>/dev/null || true
+  return 0
+}
+
+# herdr_notify_end <task> <rc> <kind>: one notification when a run or a scout ends (auto and notify), or one for
+# the whole batch (batch). A done sound on success, a request sound otherwise. Failure is ignored: herdr never
+# changes an exit code.
 herdr_notify_end() {
   local task=$1 rc=$2 kind=$3 sound body
   herdr_on || return 0
+  if [ "${ORCHESTRA_HERDR:-auto}" = batch ]; then herdr_notify_batch; return 0; fi
   if [ "$rc" = 0 ]; then
     sound='done'
   else

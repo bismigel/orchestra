@@ -20,8 +20,9 @@ from its instruction file (`AGENTS.md`, `CLAUDE.md`) or install the bundled skil
    reports. In the first production pilot most open questions were a spec pointing at the wrong file, which is
    exactly what this catches.
 6. **Read the board.** Before a wave, `orchestra-worker board status` is one compact call (the forge when configured,
-   else a local scan; a forge failure falls back to local with a warning). Open a task's Context artifact link for its
-   full spec, rules and lessons instead of re-reading the whole pack.
+   else a local scan; a forge failure falls back to local with a warning). For visual tasks, open a task's Context
+   artifact link to see its referenced wireframes; the spec, rules and lessons stay in the spec file and context
+   bundle.
 
 ## Launching
 ```sh
@@ -33,7 +34,8 @@ orchestra-worker status [--json]                                  # what is runn
 The worker gets `.orchestra/context.md` (scout: `/home/worker/context.md`) automatically: architecture hard rules,
 the decisions the spec cites (D#/V#), the last 20 lessons and the scout findings, capped at about 6 KB, materialized
 host-side. Workers read it with the spec; no credentials or network enter the sandbox. Re-run
-`orchestra-worker board sync` after refining a spec so its forge issue and context artifact stay current.
+`orchestra-worker board sync` after refining a spec so its forge issue and, for visual tasks, its context artifact
+stay current.
 A first run from a spec in the tasks directory (`ORCHESTRA_TASKS_DIR`, with front matter) runs `orchestra-task lint`
 on it before anything is spent, and refuses (exit 2) when lint fails; `--skip-lint` overrides. `scout` only warns.
 When `ORCHESTRA_WORKTREE_CMD` pushes a claim branch you may not push yet, `run --local-worktree` (or

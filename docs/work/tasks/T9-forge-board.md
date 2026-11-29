@@ -1,7 +1,7 @@
 ---
 id: T9
 title: Forge-backed task board - board sync/status mirror task files to Forgejo/GitHub issues
-status: ready
+status: done
 depends: T8
 delegation: worker
 wave: 1

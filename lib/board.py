@@ -535,6 +535,8 @@ def make_task(repo, config, path, forced_id=""):
         "proofs": proof_commands(sections.get("acceptance", "")),
         "owns": owns_paths(sections.get("owns", "")),
         "repo_slug": config["slug"] if config else "",
+        "artifact": (front.get("artifact") or "").strip(),
+        "spec_text": artifact.load_text(path),
     }
     return task
 
@@ -602,26 +604,48 @@ def context_artifact_dir(repo_slug):
     return os.path.join(base, name, "context")
 
 
-def context_bundle(repo, task_id, spec_path):
-    """Run the T8 context bundle for one task and capture its stdout (empty when there is nothing to bundle)."""
-    here = env("ORCHESTRA_HERE") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    script = os.path.join(here, "lib", "context.py")
-    if not os.path.isfile(script):
-        return ""
-    args = [sys.executable, "-I", script, "--repo", repo, "--task", task_id, "--spec", spec_path]
-    try:
-        result = subprocess.run(args, capture_output=True, text=True, check=False)
-    except OSError:
-        return ""
-    return result.stdout if result.returncode == 0 else ""
+WIREFRAME_RE = re.compile(r"docs/plan/wireframes/[A-Za-z0-9._-]+\.html")
 
 
-def render_context_html(task, spec_text, bundle_text):
-    """One standalone HTML page: the task spec and its context bundle. No external assets and no issue URL."""
+def wireframes_for(repo, task):
+    """Every existing wireframe the spec references, deduped in order: [(relpath, html_text)]."""
+    found = []
+    seen = set()
+    for relpath in WIREFRAME_RE.findall(task.get("spec_text") or ""):
+        if relpath in seen:
+            continue
+        seen.add(relpath)
+        full = os.path.join(repo, relpath)
+        if os.path.isfile(full):
+            found.append((relpath, artifact.load_text(full)))
+    return found
+
+
+def wants_artifact(repo, task):
+    """Whether board sync should publish a context artifact for this task."""
+    flag = (task.get("artifact") or "").lower()
+    if flag in ("none", "false", "no", "off"):
+        return False
+    if flag in ("visual", "true", "yes", "on"):
+        return True
+    return bool(wireframes_for(repo, task))
+
+
+def render_context_html(task, wireframes):
+    """One standalone HTML page with only the visual content: the referenced wireframes.
+
+    The spec and its context bundle already live in the issue body, the spec file and the worker's context.md, so
+    they are not duplicated here. No external assets and no issue URL. Wireframes are embedded inert: sandbox=""
+    blocks scripts and every byte goes through artifact.esc before it reaches the srcdoc attribute.
+    """
     title = f"{task['id']} \u2014 {task['title']}"
-    spec_body = artifact.render_markdown(spec_text) if spec_text.strip() else '<p class="muted">(no spec)</p>'
-    bundle_body = artifact.render_markdown(bundle_text) if bundle_text.strip() \
-        else '<p class="muted">(no context bundle)</p>'
+    wireframe_blocks = "".join(
+        f"<h3><code>{artifact.esc(relpath)}</code></h3>"
+        f'<iframe sandbox="" srcdoc="{artifact.esc(html)}" '
+        'style="width:100%;height:32rem;border:1px solid var(--line);border-radius:8px;background:#fff"></iframe>'
+        for relpath, html in wireframes)
+    body = f'<section class="card"><h2>Wireframes</h2>{wireframe_blocks}</section>' if wireframes \
+        else '<section class="card"><p class="muted">(no visual content referenced)</p></section>'
     repo = task.get("repo_slug") or ""
     return f"""<!doctype html>
 <html lang="en">
@@ -650,8 +674,7 @@ ul, ol {{ margin:.25rem 0; padding-left:1.3rem; }}
 <main>
 <h1>{artifact.esc(title)}</h1>
 <p class="links">Repository: <code>{artifact.esc(repo)}</code> \u00b7 Spec: <code>{artifact.esc(task['spec'])}</code></p>
-<section class="card"><h2>Task spec</h2><div class="md">{spec_body}</div></section>
-<section class="card"><h2>Context bundle</h2><div class="md">{bundle_body}</div></section>
+{body}
 </main>
 </body>
 </html>
@@ -676,12 +699,14 @@ def prepare_context(repo, task, entry):
     for key in ("artifact_url", "artifact_id", "artifact_version", "context_hash"):
         merged.setdefault(key, "")
 
-    spec_text = artifact.load_text(task["file"])
-    bundle_text = context_bundle(repo, task["id"], task["file"])
-    html_text = render_context_html(task, spec_text, bundle_text)
+    wireframes = wireframes_for(repo, task)
+    html_text = render_context_html(task, wireframes)
     local_path = os.path.join(context_artifact_dir(task.get("repo_slug")), task["id"], "index.html")
     artifact.write_text(local_path, html_text)
-    context_hash = hashlib.sha256((spec_text + "\n" + bundle_text).encode("utf-8")).hexdigest()
+    # Only the visual bytes version the artifact: a spec-text edit must not republish it.
+    context_hash = hashlib.sha256(
+        "\n".join(html for _rel, html in wireframes).encode("utf-8")
+    ).hexdigest()
 
     origin = artifact.remote_origin()
     token = artifact.remote_token() if origin else ""
@@ -781,6 +806,8 @@ def cmd_sync(repo, ids, dry_run=False, no_artifact=False):
                 continue
             plan_task(task, board)
             action = "unchanged" if task["unchanged"] else ("update" if task["entry"].get("issue") else "create")
+            if not no_artifact and wants_artifact(repo, task):
+                action += " +artifact"
             print(f"{task['id']}: {action}")
         return 0
 
@@ -808,8 +835,11 @@ def cmd_sync(repo, ids, dry_run=False, no_artifact=False):
             continue
         task_entry = board["tasks"].get(task["id"], {})
         task_entry = dict(task_entry) if isinstance(task_entry, dict) else {}
-        if no_artifact:
-            # --no-artifact: no render, no local write, no publish; the body says so plainly.
+        if no_artifact or not wants_artifact(repo, task):
+            # No artifact wanted (--no-artifact or a text-only task): no render, no local write, no publish, and
+            # clear any artifact fields a previous sync left behind so the issue body stays truthful.
+            for key in ("artifact_url", "artifact_id", "artifact_version", "context_hash"):
+                task_entry[key] = ""
             context_value = context_line("")
         else:
             # Publish the artifact before the issue write: the body needs its stable link.

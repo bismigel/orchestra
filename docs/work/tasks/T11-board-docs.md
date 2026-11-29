@@ -1,7 +1,7 @@
 ---
 id: T11
 title: Process docs for the forge board - planning/orchestrator guides, skills, task template
-status: ready
+status: done
 depends: T10
 delegation: worker
 wave: 1

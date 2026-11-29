@@ -1,7 +1,7 @@
 ---
 id: T10
 title: Linked context artifact per task - board sync publishes/updates a stable artifact and links it in the issue
-status: ready
+status: done
 depends: T9
 delegation: worker
 wave: 1
