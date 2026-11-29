@@ -956,6 +956,67 @@ def json_object(body):
     return data if isinstance(data, dict) else {}
 
 
+def _upload_plan(opener, base, token, payload_bytes):
+    """Create the upload plan and PUT the bytes to the server-issued URL.
+
+    Returns (commit_url, reason); reason is redacted. Every origin check from publish_remote lives here, so the token
+    only leaves for the configured origin and a plan that names another host is refused before the PUT.
+    """
+    base_key = origin_key(base)
+
+    def points_at_origin(value):
+        return origin_key(value) == base_key
+
+    # 1. Create the upload plan. The bearer token has only gone to the configured origin so far.
+    plan_body = {
+        "entryPath": ENTRY_PATH,
+        "routingMode": "static",
+        "files": [{
+            "path": ENTRY_PATH,
+            "mediaType": ENTRY_MEDIA_TYPE,
+            "sha256": hashlib.sha256(payload_bytes).hexdigest(),
+            "size": len(payload_bytes),
+        }],
+    }
+    status, body, reason = artifact_request(
+        opener, "POST", base + "/api/v1/uploads", token,
+        json.dumps(plan_body).encode("utf-8"), "application/json")
+    if reason:
+        return "", redact(reason, token)
+    if status not in (200, 201):
+        return "", f"HTTP {status}"
+
+    plan = json_object(body)
+    plan_files = plan.get("files") if isinstance(plan.get("files"), list) else []
+    planned = plan_files[0] if plan_files and isinstance(plan_files[0], dict) else {}
+    commit_url = plan.get("commitUrl") if isinstance(plan.get("commitUrl"), str) else ""
+    upload_url = planned.get("uploadUrl") if isinstance(planned.get("uploadUrl"), str) else ""
+
+    # 4. Validate the whole plan before the token goes anywhere else: no request to a host the plan names.
+    if not points_at_origin(commit_url) or not points_at_origin(upload_url):
+        return "", "upload plan points at another origin; token not sent"
+    planned_size = planned.get("size")
+    if (len(plan_files) != 1
+            or planned.get("path") != ENTRY_PATH
+            or planned.get("method") != "PUT"
+            or isinstance(planned_size, bool)
+            or not isinstance(planned_size, int)
+            or planned_size != len(payload_bytes)):
+        return "", "upload plan does not match the file"
+
+    # 2. Upload the bytes to the server-issued URL.
+    status, body, reason = artifact_request(
+        opener, "PUT", upload_url, token, payload_bytes, ENTRY_MEDIA_TYPE)
+    if reason:
+        return "", redact(reason, token)
+    if status not in (200, 201):
+        return "", f"HTTP {status}"
+    uploaded = json_object(body)
+    if uploaded.get("status") != "verified" or uploaded.get("path") != ENTRY_PATH:
+        return "", "upload not verified"
+    return commit_url, ""
+
+
 def publish_remote(origin, token, path, task):
     """Best-effort publish through the upload-plan API. Returns (url, reason); never logs or returns the token."""
     if not origin:
@@ -990,7 +1051,6 @@ def publish_remote(origin, token, path, task):
     base = normalised_origin(origin)
     if not base:
         return fail("origin is not http(s)")
-    base_key = origin_key(base)
 
     try:
         with open(path, "rb") as f:
@@ -998,58 +1058,10 @@ def publish_remote(origin, token, path, task):
     except OSError as e:
         return fail(short(e, 120))
 
-    def points_at_origin(value):
-        return origin_key(value) == base_key
-
     opener = urllib.request.build_opener(NoRedirect)
-
-    # 1. Create the upload plan. The bearer token has only gone to the configured origin so far.
-    plan_body = {
-        "entryPath": ENTRY_PATH,
-        "routingMode": "static",
-        "files": [{
-            "path": ENTRY_PATH,
-            "mediaType": ENTRY_MEDIA_TYPE,
-            "sha256": hashlib.sha256(payload_bytes).hexdigest(),
-            "size": len(payload_bytes),
-        }],
-    }
-    status, body, reason = artifact_request(
-        opener, "POST", base + "/api/v1/uploads", token,
-        json.dumps(plan_body).encode("utf-8"), "application/json")
+    commit_url, reason = _upload_plan(opener, base, token, payload_bytes)
     if reason:
         return fail(reason)
-    if status not in (200, 201):
-        return fail(f"HTTP {status}")
-
-    plan = json_object(body)
-    plan_files = plan.get("files") if isinstance(plan.get("files"), list) else []
-    planned = plan_files[0] if plan_files and isinstance(plan_files[0], dict) else {}
-    commit_url = plan.get("commitUrl") if isinstance(plan.get("commitUrl"), str) else ""
-    upload_url = planned.get("uploadUrl") if isinstance(planned.get("uploadUrl"), str) else ""
-
-    # 4. Validate the whole plan before the token goes anywhere else: no request to a host the plan names.
-    if not points_at_origin(commit_url) or not points_at_origin(upload_url):
-        return fail("upload plan points at another origin; token not sent")
-    planned_size = planned.get("size")
-    if (len(plan_files) != 1
-            or planned.get("path") != ENTRY_PATH
-            or planned.get("method") != "PUT"
-            or isinstance(planned_size, bool)
-            or not isinstance(planned_size, int)
-            or planned_size != len(payload_bytes)):
-        return fail("upload plan does not match the file")
-
-    # 2. Upload the bytes to the server-issued URL.
-    status, body, reason = artifact_request(
-        opener, "PUT", upload_url, token, payload_bytes, ENTRY_MEDIA_TYPE)
-    if reason:
-        return fail(reason)
-    if status not in (200, 201):
-        return fail(f"HTTP {status}")
-    uploaded = json_object(body)
-    if uploaded.get("status") != "verified" or uploaded.get("path") != ENTRY_PATH:
-        return fail("upload not verified")
 
     # 3. Commit: this creates the artifact; its review link is the URL the caller gets back.
     commit_body = {
@@ -1081,6 +1093,79 @@ def publish_remote(origin, token, path, task):
     if token and token in url:
         return "", "server returned the token in its URL"
     return url, ""
+
+
+def publish_context_remote(origin, token, path, name, existing=None):
+    """Publish (or update in place) one task's context artifact.
+
+    Returns (url, reason, artifact_id, version_id); reason is redacted. A new artifact is created on the first sync;
+    later syncs with changed content commit a new_version for the same artifact, so the link stays stable. The
+    Idempotency-Key is derived from the target (never uuid4): a retry replays the same commit instead of leaving an
+    orphan duplicate.
+    """
+    if not origin:
+        return "", "no origin", "", ""
+    if not re.match(r"^https?://", origin, re.I):
+        return "", "origin is not http(s)", "", ""
+    base = normalised_origin(origin)
+    if not base:
+        return "", "origin is not http(s)", "", ""
+
+    def fail(message):
+        return "", redact(message, token), "", ""
+
+    try:
+        with open(path, "rb") as f:
+            payload_bytes = f.read()
+    except OSError as e:
+        return fail(short(e, 120))
+
+    if isinstance(existing, dict) and existing.get("artifact_id"):
+        artifact_id = existing.get("artifact_id")
+        expected_version = existing.get("artifact_version") or ""
+        target = {
+            "kind": "new_version",
+            "artifactId": artifact_id,
+            "expectedCurrentVersionId": expected_version,
+        }
+        idem = hashlib.sha256((str(artifact_id) + ":" + str(expected_version)).encode("utf-8")).hexdigest()[:32]
+    else:
+        target = {
+            "kind": "new_artifact",
+            "accessSetting": "account_required",
+            "name": name,
+            "tags": ["orchestra", "context"],
+        }
+        idem = hashlib.sha256(("context:" + name).encode("utf-8")).hexdigest()[:32]
+
+    opener = urllib.request.build_opener(NoRedirect)
+    commit_url, reason = _upload_plan(opener, base, token, payload_bytes)
+    if reason:
+        return fail(reason)
+
+    status, body, reason = artifact_request(
+        opener, "POST", commit_url, token, json.dumps({"target": target}).encode("utf-8"), "application/json",
+        {"Idempotency-Key": idem})
+    if reason:
+        return fail(reason)
+    if status not in (200, 201):
+        return fail(f"HTTP {status}")
+
+    committed = json_object(body)
+    links = committed.get("links") if isinstance(committed.get("links"), dict) else {}
+    url = ""
+    for key in ("review", "artifact"):
+        candidate = links.get(key)
+        if isinstance(candidate, str) and http_url(candidate):
+            url = candidate
+            break
+    if not url:
+        return fail("commit returned no link")
+    if token and token in url:
+        return "", "server returned the token in its URL", "", ""
+    artifact = committed.get("artifact") if isinstance(committed.get("artifact"), dict) else {}
+    version = committed.get("version") if isinstance(committed.get("version"), dict) else {}
+    return url, "", artifact.get("id", ""), version.get("id", "")
 
 
 def open_target(target):

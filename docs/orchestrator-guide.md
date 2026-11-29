@@ -19,6 +19,9 @@ from its instruction file (`AGENTS.md`, `CLAUDE.md`) or install the bundled skil
    cents and ends with an "add to the spec" block you can paste. You still decide what goes in; the scout only
    reports. In the first production pilot most open questions were a spec pointing at the wrong file, which is
    exactly what this catches.
+6. **Read the board.** Before a wave, `orchestra-worker board status` is one compact call (the forge when configured,
+   else a local scan; a forge failure falls back to local with a warning). Open a task's Context artifact link for its
+   full spec, rules and lessons instead of re-reading the whole pack.
 
 ## Launching
 ```sh
@@ -27,6 +30,10 @@ orchestra-worker run <task-id> --feedback review.md              # next round, s
 orchestra-worker summary <task-id>                               # status, report and cost so far
 orchestra-worker status [--json]                                  # what is running now, and what died silently
 ```
+The worker gets `.orchestra/context.md` (scout: `/home/worker/context.md`) automatically: architecture hard rules,
+the decisions the spec cites (D#/V#), the last 20 lessons and the scout findings, capped at about 6 KB, materialized
+host-side. Workers read it with the spec; no credentials or network enter the sandbox. Re-run
+`orchestra-worker board sync` after refining a spec so its forge issue and context artifact stay current.
 A first run from a spec in the tasks directory (`ORCHESTRA_TASKS_DIR`, with front matter) runs `orchestra-task lint`
 on it before anything is spent, and refuses (exit 2) when lint fails; `--skip-lint` overrides. `scout` only warns.
 When `ORCHESTRA_WORKTREE_CMD` pushes a claim branch you may not push yet, `run --local-worktree` (or
@@ -100,8 +107,9 @@ protect data. After about three rounds, take the task over.
 ## Landing
 Land only a reviewed task: `review` shows no unanswered BLOCKING question, a reason for every file outside the
 task's paths, and a `candidate:` line from a passing prove (on `candidate drift:`, prove again first). Never push by
-hand, never force the base, never `git reset --soft` from a stale worktree. Afterwards set the task's `status: done`
-and report the commit or pull request, the proofs, the rounds and the cost.
+hand, never force the base, never `git reset --soft` from a stale worktree. Afterwards set the task's `status: done`,
+run `orchestra-worker board sync` to close the forge issue (when the forge layer is on), and report the commit or
+pull request, the proofs, the rounds and the cost.
 
 Workers cannot commit. `orchestra-worker land <task>` does it for you: it commits what is left, rebases onto
 `ORCHESTRA_BASE`, squashes (claim and wip commits are dropped; a message written on the branch is kept), proves the
@@ -138,7 +146,9 @@ with their runs, tokens and cost, and the project's total spend.
 `orchestra-worker doctor` before the first run in a repository, and whenever runs fail in odd ways: config files,
 model and allowlist, harness, sandbox (and whether private network namespaces work, for `ORCHESTRA_EGRESS_ALLOW`),
 the key (length and fingerprint only, never the value), base, gate, dev environment, bind mounts, budget and stale
-run state. It exits 1 on anything that would break a run.
+run state. It also echoes the board and context-artifact config. `ORCHESTRA_BOARD=off` (user config, a model-profile
+case block, the repository's `.orchestra/config.env` or the environment) turns the forge layer off and keeps the local
+markdown board. It exits 1 on anything that would break a run.
 
 **Squash by rebasing, never by resetting a stale worktree.** A worktree is a snapshot of when the task started; a
 `git reset --soft origin/main` from it silently reverts every file that changed on `main` since. `land` rebases

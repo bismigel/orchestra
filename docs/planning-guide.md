@@ -15,6 +15,7 @@ the session can stop at any checkpoint and resume from the files.
 | `docs/plan/architecture.md` | `architecture.md` | Decide |
 | `docs/plan/wireframes/*.html` | `wireframe.html` | Design |
 | `docs/work/BOARD.md`, `docs/work/tasks/Txx-*.md` | `task.md` | Decompose |
+| `docs/work/board.json` | (forge mirror state) | Decompose/Check |
 | `docs/work/lessons.md` | `lessons.md` | after every landed task |
 | `AGENTS.md` (or `CLAUDE.md`) | | Check |
 | `.orchestra/config.env` | `config/config.example.env` | Check |
@@ -42,6 +43,13 @@ estimate tells you when a draft is over). For each: delegation
 class, Owns (disjoint unless chained), Touches with rules, decisions, worker-runnable acceptance, orchestrator checks,
 out of scope. Group into waves; chain tasks that must edit the same file. Contracts (shared interfaces, schema,
 deploy config) get their own tasks done by the orchestrator first.
+
+Once the task files and `BOARD.md` exist, run `orchestra-worker board sync` to mirror them to the repository's forge:
+issues + `orchestra`/`status:*`/`delegation:*` labels + `wave-<w>` milestones (Forgejo 17 has no projects/boards API;
+a `/projects` kanban view is a human UI overlay you attach once), and one linked context artifact per task. Cite
+decisions by id (D#/V#) in each spec so the bundle picks them up. The task files stay the source of truth and the forge
+is a one-way mirror: `ORCHESTRA_BOARD=off`, no forge remote, no token or an unreachable forge keeps the local
+markdown board only.
 
 ### 5. Check
 Run `refine all`. Write `AGENTS.md`/`CLAUDE.md` from decisions and hard rules, and `.orchestra/config.env`. The pack
@@ -73,6 +81,8 @@ task that came back with open questions.
 3. Read `docs/work/lessons.md` and apply every rule that fits.
 4. Output per task: the rewritten spec, **ready / not ready**, and the decisions still needed, asked as questions with
    a recommended answer. Set `status: ready` only when it is.
+5. After rewriting a spec, re-run `orchestra-worker board sync`: it updates the forge issue and its context artifact in
+   place (an unchanged task makes no API writes).
 
 ## What workers can do during planning
 Planning is judgment, but plenty of it is legwork a worker does for cents. Delegate:
@@ -83,5 +93,8 @@ Planning is judgment, but plenty of it is legwork a worker does for cents. Deleg
 Keep: the brief, decisions, scope and MVP line, classification, risky test rows, lessons.
 
 ## After each landed task
+Set `status: done` in the task file and run `orchestra-worker board sync`: it closes the forge issue (when the forge
+layer is on; otherwise the local board is unchanged).
+
 Add a line to `docs/work/lessons.md` for every spec gap the review found: what the spec missed, and the rule that
 would have caught it. `refine` reads that file, so the checklist grows from real misses.

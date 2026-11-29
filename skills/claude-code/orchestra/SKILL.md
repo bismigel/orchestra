@@ -24,15 +24,16 @@ specs and never commit. This page is the loop. Details load on demand, one secti
    end card (`sed -n '/^── /,$p' <log>`). Exit 2 = refused (lint failed, already running, or a stale spec:
    `--allow-stale` if intended); exit 5 = over `ORCHESTRA_MAX_COST`, find out why first.
    If the worktree command would push a branch you may not push yet: `run --local-worktree`.
-   `orchestra-worker status` shows what is running.
+   `orchestra-worker status` shows what is running; `orchestra-worker board status` is the cheap read of the board.
 4. **Review** every run: `orchestra-worker review <id>` (decide each **blocking** question, skim **assumed** calls,
    check files outside the paths), then `orchestra-worker diff <id>`, `orchestra-worker prove <id>` (a report is a
    claim, a proof is evidence) and your own probes on anything risky. → `guide orchestrator --section review`
 5. **Feedback** as a table of failing cases (input, actual, required) plus the rule; after ~3 rounds finish it
    yourself. → `guide orchestrator --section feedback`
-6. **Land** a reviewed task: `orchestra-worker land <id>` (`--pr` on a protected base). Tell the user
-   what landed, the rounds and the cost (`orchestra-worker summary <id>`), then append the spec gaps from
-   `orchestra-worker lessons <id>` to the lessons file. → `guide orchestrator --section landing`
+6. **Land** a reviewed task: `orchestra-worker land <id>` (`--pr` on a protected base), then `orchestra-worker board
+   sync` closes the issue. Tell the user what landed, the rounds and the cost (`orchestra-worker summary <id>`), then
+   append the spec gaps from `orchestra-worker lessons <id>` to the lessons file.
+   → `guide orchestrator --section landing`
 
 **When orchestra itself is wrong** (a bug, a misleading message, a missing guard in `orchestra-worker`, a skill or the
 pi extension; not a spec gap, which goes to lessons): open an issue on `bismigel/orchestra` right away, without
