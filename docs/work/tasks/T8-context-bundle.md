@@ -1,7 +1,7 @@
 ---
 id: T8
 title: Worker context bundle - lib/context.py + run/scout materialize .orchestra/context.md
-status: ready
+status: done
 depends: none
 delegation: worker
 wave: 1

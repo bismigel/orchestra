@@ -46,7 +46,8 @@ deploy config) get their own tasks done by the orchestrator first.
 
 Once the task files and `BOARD.md` exist, run `orchestra-worker board sync` to mirror them to the repository's forge:
 issues + `orchestra`/`status:*`/`delegation:*` labels + `wave-<w>` milestones (Forgejo 17 has no projects/boards API;
-a `/projects` kanban view is a human UI overlay you attach once), and one linked context artifact per task. Cite
+a `/projects` kanban view is a human UI overlay you attach once). A context artifact is published only for visual
+tasks: set `artifact: visual` (or reference a wireframe in the spec); text-only tasks get no artifact. Cite
 decisions by id (D#/V#) in each spec so the bundle picks them up. The task files stay the source of truth and the forge
 is a one-way mirror: `ORCHESTRA_BOARD=off`, no forge remote, no token or an unreachable forge keeps the local
 markdown board only.
@@ -81,8 +82,8 @@ task that came back with open questions.
 3. Read `docs/work/lessons.md` and apply every rule that fits.
 4. Output per task: the rewritten spec, **ready / not ready**, and the decisions still needed, asked as questions with
    a recommended answer. Set `status: ready` only when it is.
-5. After rewriting a spec, re-run `orchestra-worker board sync`: it updates the forge issue and its context artifact in
-   place (an unchanged task makes no API writes).
+5. After rewriting a spec, re-run `orchestra-worker board sync`: it updates the forge issue and, for visual tasks,
+   its context artifact in place (an unchanged task makes no API writes).
 
 ## What workers can do during planning
 Planning is judgment, but plenty of it is legwork a worker does for cents. Delegate:
