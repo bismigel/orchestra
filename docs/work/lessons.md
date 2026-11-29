@@ -17,3 +17,10 @@ Refining a task (`guide planning --section refine`) applies this file.
 - 2026-11-28 T5: the spec said herdr output must never reach orchestra-worker's output, but no acceptance case
   checked it, and the worker silenced only stderr. Rule: every "never" or "must not" in Decisions gets its own
   acceptance case that would fail if it broke (here: a fake that prints a marker, and an assert the marker is absent).
+- 2026-11-29 T6: the spec said "exact comma-list member" for the allowlist check, but the repo's `model_allowed`
+  splits on commas AND spaces (`IFS=', '`); the worker matched the helper, not the spec's wording. Rule: a new check
+  that duplicates existing semantics (allowlist membership, config paths, atomic writes) names the existing helper or
+  pattern to reuse in Decisions, instead of restating it in possibly different words.
+- 2026-11-29 T6: acceptance case 6 said "switch to a", but the fresh per-case fixture already defaulted to a, so the
+  switch hit the already-default branch instead of the rewrite. Rule: every acceptance case that exercises a change
+  states the fixture's starting state, and it must differ from the target state.

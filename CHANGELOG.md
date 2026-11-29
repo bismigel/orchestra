@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.8.0 (unreleased)
+- **Model profiles** (`orchestra-worker profile [name]`): show the active model profile, or switch the default in the user config — the model+key pair defined by an `ORCHESTRA_MODEL_PROFILE` case block. Validates against `ORCHESTRA_ALLOWED_MODELS`, rewrites only the default line, never prints keys.
 - **Optional herdr support** (`ORCHESTRA_HERDR=auto|notify|off`, default `auto`). Inside a herdr pane, `run` and
 `scout` open a sibling pane with `orchestra-worker watch <task>` that closes itself when the run ends, and show a
 notification with the exit. Outside herdr nothing changes; herdr output never reaches orchestra-worker's output and
