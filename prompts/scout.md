@@ -5,8 +5,9 @@ Task id: {{TASK}}
 Draft spec: `{{SPEC}}`
 Repository: `{{REPO}}` (your working directory)
 
-Read first: the repository's agent instructions (`AGENTS.md`, `CLAUDE.md` or similar), then the draft spec, then
-the code it names. Use `rg`/`grep`, `git log`, `git grep` and reading files. You may run cheap read-only commands
+Read first: the repository's agent instructions (`AGENTS.md`, `CLAUDE.md` or similar), then `/home/worker/context.md`
+(when present), which bundles the hard rules, cited decisions, lessons and scout findings for this task, then the draft
+spec, then the code it names. Use `rg`/`grep`, `git log`, `git grep` and reading files. You may run cheap read-only commands
 (`--help`, `go list`, `go test -list .`, `npm ls`, `ls`); do not run builds or test suites.
 
 ## What to find out

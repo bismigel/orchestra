@@ -230,6 +230,7 @@ rotation) and `ops-incident`. They are installed only with `./install.sh --ops`.
 | `orchestra-worker land <id>` | rebase, squash, prove, push with `Proof:` trailers (`--pr` for a pull request) |
 | `orchestra-worker lessons <id>` | draft lessons lines from what the spec missed |
 | `orchestra-worker artifact <id>` | collect a task's report, diff and proofs as an artifact (`--local`, `--open`) |
+| `orchestra-worker board sync` / `status` / `context` | mirror task files to forge issues, read the board, or render a task's context |
 | `orchestra-worker clean` / `history` | archive and remove landed worktrees / every task's runs, tokens and cost |
 | `orchestra-worker doctor` / `guide --list` / `guide <name> --toc` | check the setup / read a guide a piece at a time |
 | `orchestra-worker profile [name]` | show or switch the model profile (model+key pair) in the user config |

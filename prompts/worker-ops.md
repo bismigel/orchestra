@@ -7,6 +7,9 @@ Change spec: `{{SPEC}}`
 Read first: the repository's agent instructions (`AGENTS.md`, `CLAUDE.md` or similar), any invariants or network /
 storage rules they point to, then the spec and the files it names. The repository's rules override this prompt.
 
+Task context: `.orchestra/context.md` (when present) bundles the hard rules, cited decisions, lessons and scout
+findings for this task — read it with the spec; the repository's rules still override.
+
 ## Hard rules
 - You have **no credentials and no access to any cluster, cloud, router, DNS provider or secret store**. Do not try
   to reach one, do not look for credentials, and never write a secret value into a file. Secrets are referenced by

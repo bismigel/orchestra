@@ -15,9 +15,14 @@ templates are in the directory printed by `orchestra-worker guide templates`). E
   everything else and record it in `docs/plan/decisions.md`.
 - The planning pack in the repository is the state: resume from the files, never from memory.
 - Every hard rule (data, privacy, security, money) must be testable, and every task must leave no judgment call open.
+- **Decompose/Check**: run `orchestra-worker board sync` to mirror the task files to forge issues with linked context
+  artifacts (labels, wave milestones); with `ORCHESTRA_BOARD=off` or no reachable forge, the local board stands.
+  Detail in `orchestra-worker guide planning`.
 - Finish by telling the human what was decided, what still needs them, and the first wave ready for workers.
 
 **Refine** (one task, a wave or all; before launching workers, after a decision changes, or when a worker came back
 with open questions): `orchestra-task lint <ids> --strict`, scout each task beyond a few files, then the judgment half
 of the definition of ready and the lessons file: `orchestra-worker guide planning --section refine`. Report per task
 ready / not ready and the decisions still needed, each with a recommended answer; set `status: ready` only when it is.
+After rewriting a spec, re-run `orchestra-worker board sync` to update the issue and artifact in place
+(`orchestra-worker guide planning --section refine`).

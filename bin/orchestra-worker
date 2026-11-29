@@ -20,6 +20,10 @@
 #                                             read-only worker maps a draft spec to the code (where things live)
 #   orchestra-worker artifact <task-id> [--local] [--open] [--worktree <dir>] [--out <dir>]
 #                                             collect a task's report, diff and proofs as an artifact
+#   orchestra-worker board sync [<task-id>...] [--dry-run] [--no-artifact]
+#   orchestra-worker board status [--json] [--local]
+#   orchestra-worker board context <task-id> [--out <file>]
+#                                             mirror task files to forge issues, read the board, or render context
 #   orchestra-worker clean [--yes] [--include-squashed]
 #                                             remove worktrees of landed tasks (lists them without --yes)
 #   orchestra-worker history [--json]         every task's runs, cost and outcome, including cleaned-up ones
@@ -60,6 +64,7 @@ main() {
     review) cmd_review "$here" "$@" ;;
     scout) cmd_scout "$here" "$@" ;;
     artifact) cmd_artifact "$here" "$@" ;;
+    board) cmd_board "$here" "$@" ;;
     clean) cmd_clean "$here" "$@" ;;
     history) cmd_history "$here" "$@" ;;
     lessons) cmd_lessons "$here" "$@" ;;
@@ -68,7 +73,7 @@ main() {
     guide|docs) cmd_guide "$here" "$@" ;;
     profile) cmd_profile "$here" "$@" ;;
     -h|--help|help|"") sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; return 0 ;;
-    *) die "unknown command: $cmd (try: run, status, watch, review, scout, decide, prove, land, clean, history, doctor, guide, profile)" ;;
+    *) die "unknown command: $cmd (try: run, status, watch, review, scout, decide, prove, land, clean, history, doctor, guide, profile, board)" ;;
   esac
 }
 
@@ -122,6 +127,11 @@ load_config() {
   case "$ORCHESTRA_JEV" in off|shadow|advise) ;; *) die "ORCHESTRA_JEV must be off, shadow or advise (got '$ORCHESTRA_JEV')" ;; esac
   ORCHESTRA_HERDR=${ORCHESTRA_HERDR:-auto}                     # auto | notify | off: herdr watch pane and notification
   case "$ORCHESTRA_HERDR" in auto|notify|off) ;; *) die "ORCHESTRA_HERDR must be auto, notify or off (got '$ORCHESTRA_HERDR')" ;; esac
+  ORCHESTRA_BOARD=${ORCHESTRA_BOARD:-auto}                     # auto | off | forgejo | github: the task board
+  case "$ORCHESTRA_BOARD" in auto|off|forgejo|github) ;; *) die "ORCHESTRA_BOARD must be auto, off, forgejo or github (got '$ORCHESTRA_BOARD')" ;; esac
+  ORCHESTRA_FORGE_URL=${ORCHESTRA_FORGE_URL:-}                  # forge API origin override (default: detected)
+  ORCHESTRA_FORGE_TOKEN_CMD=${ORCHESTRA_FORGE_TOKEN_CMD:-}      # prints the forge token; never stored or printed
+  ORCHESTRA_BOARD_REPO=${ORCHESTRA_BOARD_REPO:-}                # owner/repo override (default: from the git remote)
   ORCHESTRA_GENERATED=${ORCHESTRA_GENERATED:-*_templ.go *.pb.go *_gen.go *.gen.go *.min.js *.min.css go.sum package-lock.json yarn.lock pnpm-lock.yaml Cargo.lock poetry.lock uv.lock}
   [ "${ORCHESTRA_NEEDS_MODEL:-1}" = 0 ] && return 0
   [ -n "$ORCHESTRA_MODEL" ] || die "set ORCHESTRA_MODEL (provider/model, e.g. deepseek/deepseek-flash) in config.env"
@@ -253,6 +263,11 @@ cmd_run() {
   elif [ -z "$feedback" ] && [ ! -f "$wt/$spec" ]; then
     # The worker sees only the worktree: a spec that lives elsewhere (uncommitted, another repo) is copied in.
     cp "$spec" "$state/spec.md"; spec=".orchestra/spec.md"
+  fi
+  if [ "$dry" = 0 ] && [ "${ORCHESTRA_BOARD:-auto}" != off ]; then
+    local -a cargs=(--repo "$repo" --task "$task" --out "$state/context.md")
+    [ -z "$spec" ] || cargs+=(--spec "$wt/$spec")
+    python3 -I "$here/lib/context.py" "${cargs[@]}" 2>/dev/null || log "warning: context bundle failed (continuing)"
   fi
   if [ -z "$feedback" ] && [ -z "$prompt_spec" ] && [ "$dry" = 0 ]; then
     jev_auto "$here" "$repo" split "$task" --spec "$wt/$spec"
@@ -1134,6 +1149,15 @@ cmd_doctor() {
   local stale; stale=$(cmd_status "$here" --json 2>/dev/null | python3 -I -c 'import json,sys; print(sum(1 for r in json.load(sys.stdin)["runs"] if r["state"] == "stale"))' 2>/dev/null || echo 0)
   [ "${stale:-0}" = 0 ] || warn_ "$stale stale run state file(s): orchestra-worker status --prune"
   [ -d "$base_dir" ] && echo "info  worktrees: $base_dir"
+  # Board and context artifacts: configuration presence only. No detect(), no git remote parsing, no token value.
+  echo "info  board: $ORCHESTRA_BOARD"
+  if [ -n "$ORCHESTRA_FORGE_URL" ]; then echo "info  board forge URL: $ORCHESTRA_FORGE_URL"
+  else echo "info  board forge URL: (not set)"; fi
+  if [ -n "$ORCHESTRA_FORGE_TOKEN_CMD" ]; then echo "info  board forge token command: set"
+  else echo "info  board forge token command: (not set)"; fi
+  if [ -n "$ORCHESTRA_ARTIFACT_SERVER_ORIGIN" ]; then
+    echo "info  context artifacts: $ORCHESTRA_ARTIFACT_SERVER_ORIGIN"
+  else echo "info  context artifacts: (no artifact server configured; local copies only)"; fi
   if [ "$ORCHESTRA_HERDR" = off ]; then echo "info  herdr: off"
   elif herdr_on; then echo "info  herdr: in a herdr pane (ORCHESTRA_HERDR=$ORCHESTRA_HERDR)"
   elif [ "${HERDR_ENV:-}" = 1 ]; then warn_ "herdr: HERDR_ENV=1 but herdr is not on PATH"
@@ -1251,6 +1275,24 @@ cmd_artifact() {
   python3 -I "$here/lib/artifact.py" "${args[@]}"
 }
 
+# cmd_board: mirror the task board to the forge, read it back, or render a task's context bundle (lib/board.py).
+cmd_board() {
+  local here=$1; shift
+  local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "run inside a git repository"
+  ORCHESTRA_NEEDS_MODEL=0 load_config "$repo"
+  ORCHESTRA_BOARD=$ORCHESTRA_BOARD \
+  ORCHESTRA_FORGE_URL=$ORCHESTRA_FORGE_URL \
+  ORCHESTRA_FORGE_TOKEN_CMD=$ORCHESTRA_FORGE_TOKEN_CMD \
+  ORCHESTRA_BOARD_REPO=$ORCHESTRA_BOARD_REPO \
+  ORCHESTRA_ARTIFACT_SERVER_ORIGIN=$ORCHESTRA_ARTIFACT_SERVER_ORIGIN \
+  ORCHESTRA_ARTIFACT_TOKEN_CMD=$ORCHESTRA_ARTIFACT_TOKEN_CMD \
+  ORCHESTRA_ARTIFACTS_DIR=$ORCHESTRA_ARTIFACTS_DIR \
+  ORCHESTRA_TASKS_DIR=$ORCHESTRA_TASKS_DIR \
+  ORCHESTRA_BASE=$ORCHESTRA_BASE \
+  ORCHESTRA_HERE=$here \
+  python3 -I "$here/lib/board.py" --repo "$repo" "$@"
+}
+
 # cmd_clean: remove the worktrees of tasks that have landed (lib/clean.py decides which; it only lists without --yes).
 cmd_clean() {
   local here=$1; shift
@@ -1305,6 +1347,9 @@ cmd_scout() {
     printf '%s\n' "$prompt_spec" > "$state/home/spec.md"
   else
     cp "$spec" "$state/home/spec.md"
+  fi
+  if [ "${ORCHESTRA_BOARD:-auto}" != off ]; then
+    python3 -I "$here/lib/context.py" --repo "$repo" --task "$task" --spec "$state/home/spec.md" --out "$state/home/context.md" 2>/dev/null || true
   fi
   rm -f "$state/home/scout.json" "$state/home/state.md" "$state/home/live-state.txt" "$state/home/live-state.err" \
         "$state/scout.json" "$state/state.md"

@@ -146,7 +146,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_json(200, {"status": "verified", "path": "index.html"})
 
-    def commit(self, _raw):
+    def commit(self, raw):
         if MODE == "commit-500":
             self.send_json(500, {"error": "boom"})
             return
@@ -156,7 +156,20 @@ class Handler(BaseHTTPRequestHandler):
         if MODE == "token-in-url":
             self.send_json(COMMIT_STATUS, {"links": {"review": self.origin() + "/review?token=" + TOKEN}})
             return
-        self.send_json(COMMIT_STATUS, {"links": {"review": self.origin() + REVIEW_PATH}})
+        # The commit target is already in the request log; answer with the ids the real MCP schema returns.
+        request = parse_json(raw)
+        target = request.get("target") if isinstance(request.get("target"), dict) else {}
+        if target.get("kind") == "new_version":
+            artifact_id = target.get("artifactId") or "fake-artifact"
+            version_id = "fake-version-2"
+        else:
+            artifact_id = "fake-artifact"
+            version_id = "fake-version-1"
+        self.send_json(COMMIT_STATUS, {
+            "artifact": {"id": artifact_id},
+            "version": {"id": version_id},
+            "links": {"review": self.origin() + REVIEW_PATH},
+        })
 
     # ---- dispatch -------------------------------------------------------------------------------------------------
 
