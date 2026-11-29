@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.8.0 (unreleased)
+- **/orchestra settings command** for pi, Claude Code and agy: `install.sh` links `commands/<harness>/orchestra.*` into each harness present. `/orchestra profile [name]` shows or switches the worker model profile (via `orchestra-worker profile`); bare `/orchestra` reports profile and running workers; `/orchestra doctor` summarizes the setup check.
 - **Model profiles** (`orchestra-worker profile [name]`): show the active model profile, or switch the default in the user config — the model+key pair defined by an `ORCHESTRA_MODEL_PROFILE` case block. Validates against `ORCHESTRA_ALLOWED_MODELS`, rewrites only the default line, never prints keys.
 - **Optional herdr support** (`ORCHESTRA_HERDR=auto|notify|off`, default `auto`). Inside a herdr pane, `run` and
 `scout` open a sibling pane with `orchestra-worker watch <task>` that closes itself when the run ends, and show a

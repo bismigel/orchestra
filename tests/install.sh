@@ -124,6 +124,90 @@ if [ "$left" = 0 ]; then ok "--uninstall removes links into this checkout"; else
 if [ -L "$S/other-skill" ]; then ok "--uninstall keeps a link pointing elsewhere"; else bad "--uninstall removed a link pointing elsewhere"; fi
 if [ ! -e "$D/home/.local/bin/orchestra-worker" ]; then ok "--uninstall removes the CLI link"; else bad "--uninstall kept the CLI link"; fi
 
+# Command links: all three when pi and agy config dirs exist, and re-running is idempotent.
+D=$(case_dir commands); mkdir -p "$D/home/.pi/agent" "$D/home/.gemini"
+run_install "$D/home" "$D/xdg"
+CL="$D/home/.claude/commands/orchestra.md"
+PI="$D/home/.pi/agent/prompts/orchestra.md"
+AG="$D/home/.gemini/commands/orchestra.toml"
+if [ "$RC" = 0 ]; then ok "install with pi and agy present succeeds"; else bad "install with pi and agy present failed (rc $RC): $OUT"; fi
+if [ -L "$CL" ] && [ "$(readlink -f "$CL")" = "$ROOT/commands/claude-code/orchestra.md" ]; then
+  ok "Claude Code command link points into this checkout"
+else
+  bad "Claude Code command link is missing or wrong"
+fi
+if [ -L "$PI" ] && [ "$(readlink -f "$PI")" = "$ROOT/commands/pi/orchestra.md" ]; then
+  ok "pi command link points into this checkout"
+else
+  bad "pi command link is missing or wrong"
+fi
+if [ -L "$AG" ] && [ "$(readlink -f "$AG")" = "$ROOT/commands/agy/orchestra.toml" ]; then
+  ok "agy command link points into this checkout"
+else
+  bad "agy command link is missing or wrong"
+fi
+cl_target=$(readlink "$CL"); pi_target=$(readlink "$PI"); ag_target=$(readlink "$AG")
+run_install "$D/home" "$D/xdg"
+if [ "$RC" = 0 ] && [ "$(readlink "$CL")" = "$cl_target" ] && [ "$(readlink "$PI")" = "$pi_target" ] && [ "$(readlink "$AG")" = "$ag_target" ]; then
+  ok "re-running install leaves the command links unchanged"
+else
+  bad "re-running install failed or changed the command links"
+fi
+
+# Just Claude when no pi or agy config dir exists: never create ~/.pi or ~/.gemini.
+D=$(case_dir bare); run_install "$D/home" "$D/xdg"
+CL="$D/home/.claude/commands/orchestra.md"
+if [ "$RC" = 0 ]; then ok "install with a bare home succeeds"; else bad "install with a bare home failed (rc $RC): $OUT"; fi
+if [ -L "$CL" ] && [ "$(readlink -f "$CL")" = "$ROOT/commands/claude-code/orchestra.md" ]; then
+  ok "a bare home still gets the Claude Code command link"
+else
+  bad "a bare home lacks the Claude Code command link"
+fi
+if [ ! -e "$D/home/.pi" ] && [ ! -e "$D/home/.gemini" ]; then
+  ok "a bare home gets no ~/.pi or ~/.gemini"
+else
+  bad "install created ~/.pi or ~/.gemini for an absent harness"
+fi
+
+# --uninstall removes the command links into this checkout, keeps unrelated files and the config.
+D=$(case_dir uninstall-commands); mkdir -p "$D/home/.pi/agent" "$D/home/.gemini"
+run_install "$D/home" "$D/xdg"
+CL="$D/home/.claude/commands/orchestra.md"
+PI="$D/home/.pi/agent/prompts/orchestra.md"
+AG="$D/home/.gemini/commands/orchestra.toml"
+CFG="$D/xdg/orchestra/config.env"
+echo keep > "$D/home/.claude/commands/unrelated.md"
+echo 'kept-marker' >> "$CFG"
+run_install "$D/home" "$D/xdg" --uninstall
+if [ "$RC" = 0 ]; then ok "--uninstall with command links succeeds"; else bad "--uninstall with command links failed (rc $RC): $OUT"; fi
+if [ ! -e "$CL" ] && [ ! -L "$CL" ] && [ ! -e "$PI" ] && [ ! -L "$PI" ] && [ ! -e "$AG" ] && [ ! -L "$AG" ]; then
+  ok "--uninstall removes all three command links"
+else
+  bad "--uninstall left a command link behind"
+fi
+if [ -f "$D/home/.claude/commands/unrelated.md" ]; then
+  ok "--uninstall keeps an unrelated command file"
+else
+  bad "--uninstall removed an unrelated command file"
+fi
+if [ -f "$CFG" ] && grep -q 'kept-marker' "$CFG"; then ok "--uninstall keeps the config with command links"; else bad "--uninstall removed or changed the config with command links"; fi
+
+# The command files share the body and use each harness's argument syntax.
+for f in "$ROOT/commands/pi/orchestra.md" "$ROOT/commands/claude-code/orchestra.md" "$ROOT/commands/agy/orchestra.toml"; do
+  if grep -qF 'orchestra-worker profile' "$f" && grep -qF 'orchestra-worker doctor' "$f" && grep -qF 'orchestra-worker status' "$f" && ! grep -qF '!{' "$f"; then
+    ok "$(basename "$(dirname "$f")") command names profile, doctor and status without shell injection"
+  else
+    bad "$(basename "$(dirname "$f")") command is missing a key line or injects shell"
+  fi
+done
+if grep -qF '${@:-status}' "$ROOT/commands/pi/orchestra.md"; then ok "pi command uses \${@:-status}"; else bad "pi command lacks \${@:-status}"; fi
+if grep -qF '$ARGUMENTS' "$ROOT/commands/claude-code/orchestra.md"; then ok "Claude command uses \$ARGUMENTS"; else bad "Claude command lacks \$ARGUMENTS"; fi
+if grep -qF '{{args}}' "$ROOT/commands/agy/orchestra.toml" && grep -qF 'prompt =' "$ROOT/commands/agy/orchestra.toml"; then
+  ok "agy command uses {{args}} in a prompt key"
+else
+  bad "agy command lacks {{args}} or a prompt key"
+fi
+
 # An unknown flag prints usage and exits 2.
 D=$(case_dir bad-flag); run_install "$D/home" "$D/xdg" --ops --bogus
 if [ "$RC" = 2 ]; then ok "an unknown flag exits 2"; else bad "unknown flag exited $RC, want 2"; fi
