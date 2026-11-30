@@ -1,6 +1,11 @@
 # Changelog
 
 ## 0.8.0 (unreleased)
+- **Floorplan in planning.** `guide planning` (and the `orchestra-plan` skill) now says when to use the optional
+  [Floorplan](https://github.com/haydenschmitty/floorplan) skill: in Discover, a map of the code you already have
+  (parts, files, endpoints in plain words, plus a health check of the usual AI-built-app holes), and after Decide a
+  **blueprint** of the system the plan will build, whose open design questions become `decisions.md` rows before
+  Decompose. The pack stays the source of truth, the map is never committed, and without the skill nothing changes.
 - **One shared herdr watch pane.** The herdr watch pane is now a single shared view of all running workers (auto and
   batch), reused across runs, instead of one pane per task; it closes itself when the last worker finishes and the
   next run opens a fresh one.

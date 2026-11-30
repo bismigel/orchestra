@@ -26,6 +26,16 @@ recommended answer the human can just accept. Cover: who uses it and for what, w
 deadline, hosting, data sensitivity (personal data? money?), hard constraints, what it must not do. Write
 `brief.md`. **Checkpoint:** the human confirms the brief.
 
+**Existing code? Map it before you ask.** When the Floorplan skill is installed (the Claude Code plugin, the pi
+package, the Codex plugin), ask for a floorplan of the repository before the first round: `floorplan/` at the root, an
+interactive map of the parts, files and endpoints that exist today, named in plain words, plus a **health check** of the
+mistakes AI-built apps usually carry (keys in code or sent to the browser, tables and storage rules anyone can read,
+endpoints with no sign-in, webhooks anyone can fake). Plan the phase against the map: what already exists goes into
+`brief.md` as measured facts, and the parts `architecture.md` names come from it. Two rules. It is a reading aid, so
+open the file behind a card before planning a change against it — a map that names a page does not prove what the page
+does. And it is never committed: the folder ignores itself, and the pack states only that the map exists and what it
+confirmed.
+
 ### 2. Decide
 Propose, don't ask: the stack, the architecture, the data and security rules, the MVP cut line. Each becomes a row in
 `decisions.md` (D1…Dn) with the reason and the rejected alternatives. Bring the human only the decisions that need
@@ -36,6 +46,15 @@ architecture's "Hard rules" must be testable. **Checkpoint:** decisions approved
 One wireframe per MVP screen from `wireframe.html`: real content, empty and error states, phone width, both themes.
 Number every element that matters and map each number to a story and any rule. APIs and CLIs get request/response or
 command transcripts instead. **Checkpoint:** the human has looked at them (send the file path or a preview link).
+
+**Blueprint the system, not only the screens.** With the pack's Decide phase approved and before you decompose, ask
+Floorplan for a **blueprint** with the pack as its source (`docs/plan/brief.md`, `scope.md` and `architecture.md`, not a
+paste of the chat): the same map, of the parts, files, endpoints and screens the plan will need, every card marked as a
+plan. Its design review lists what the plan still leaves open — turn each one into a row in `decisions.md` (or an
+explicit assumption in the brief) before Decompose, then ask it to redraw from the updated pack. The blueprint is
+derived from the pack: when the two disagree, the pack wins. Wireframes stay the screen-level artifact; the blueprint is
+the system-level one. Once tasks land, "update the floorplan" re-reads only what changed and marks the cards the wave
+touched, which makes the next phase's Discover cheap.
 
 ### 4. Decompose
 Turn stories into tasks of one worker run each (rule of thumb ≤ 8 files, ≤ 400 changed lines; a scout's `size`
