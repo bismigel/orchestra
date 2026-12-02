@@ -133,6 +133,18 @@ ORCHESTRA_ALLOWED_MODELS=fake/worker-1,fake/worker-2
     "$W" run "fb-5" --spec spec.md
   if [ ! -e "$fbase/fb-5/.orchestra/runs/run-2.jsonl" ]; then ok "fallback: off by default"
   else bad "fallback: retried without ORCHESTRA_FALLBACK_PROFILE"; fi
+  # A scout falls back too, and its claim lives in the scout state dir (the same pid survives the exec, so the claim
+  # must be released there as well - a bug the first cut of T17 had, found by a scout on the local lane).
+  expect_rc 0 "fallback: a scout retries once on the fallback profile" \
+    unset_model ORCHESTRA_SANDBOX=none FAKE_FAIL_CODE=124 FAKE_SCOUT=1 FAKE_MARKER="$tmp/flaked-scout" \
+    ORCHESTRA_MODEL_PROFILE=primary ORCHESTRA_FALLBACK_PROFILE=second \
+    "$W" scout fb-scout --prompt "say hi"
+  has "fallback: the scout retry names the attempt it replaced" "fallback from primary after exit 4"
+  hasnt "fallback: the scout retry does not hit a live claim" "already running"
+  if grep -q '"model":"worker-2"' "$(dirname "$repo")/demo-worktrees/.scout/fb-scout/runs/run-2.jsonl"; then
+    ok "fallback: the scout retry used the fallback model"
+  else bad "fallback: the scout retry did not use the fallback model"; fi
+
   export ORCHESTRA_HARNESS="$root/tests/fixtures/fake-harness.sh" ORCHESTRA_ALLOWED_MODELS=fake/worker-1
   unset -f unset_model
 

@@ -1474,6 +1474,7 @@ cmd_scout() {
   fi
 
   local state; state="$(dirname "$repo")/$(basename "$repo")-worktrees/.scout/$task"
+  ORCHESTRA_LAST_STATE=$state   # the fallback in main() releases this claim before re-execing (same pid: exec)
   mkdir -p "$state/sessions" "$state/runs" "$state/home"
   if [ -n "$prompt_spec" ]; then
     printf '%s\n' "$prompt_spec" > "$state/home/spec.md"
