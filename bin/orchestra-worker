@@ -112,6 +112,7 @@ load_config() {
   ORCHESTRA_LANE_EVICT=${ORCHESTRA_LANE_EVICT:-0}               # 1 (or --evict-lane): allow evicting a protected lane
   ORCHESTRA_LANE_MODELS=${ORCHESTRA_LANE_MODELS:-}               # <lane>=<provider/model>,... for --lane
   ORCHESTRA_LANE=${ORCHESTRA_LANE:-}                             # the lane this profile needs; set by the profile
+  ORCHESTRA_PROBE_TIMEOUT=${ORCHESTRA_PROBE_TIMEOUT:-45s}        # doctor --probe: a warm model answers in seconds
   ORCHESTRA_KEY_ENV=${ORCHESTRA_KEY_ENV:-}
   ORCHESTRA_KEY_CMD=${ORCHESTRA_KEY_CMD:-}
   ORCHESTRA_SANDBOX=${ORCHESTRA_SANDBOX:-bwrap}
@@ -1273,12 +1274,14 @@ print(json.dumps({"current": cur or None, "profiles": out}, indent=2))
 # by default: it costs one small request per model and needs the network.
 probe_model() {
   local model=$1 out rc=0 t0=$SECONDS
+  local PROBE_SECS; PROBE_SECS=$(printf '%s' "$ORCHESTRA_PROBE_TIMEOUT" | sed -nE 's/^([0-9]+)s?$/\1/p')
+  [ -n "$PROBE_SECS" ] || PROBE_SECS=45
   case "$ORCHESTRA_HARNESS" in
     pi)
       local pi_bin; pi_bin=$(readlink -f "$(command -v pi 2>/dev/null)") || { fail_ "probe $model: pi not on PATH"; return; }
       # pi answers with its DEFAULT model when the pattern matches nothing (it only warns), so the exit code proves
       # nothing: the model that actually answered is what this checks.
-      out=$(timeout 45 "$pi_bin" -p --mode json --model "$model" --models "$model" --thinking off \
+      out=$(timeout "$PROBE_SECS" "$pi_bin" -p --mode json --model "$model" --models "$model" --thinking off \
               --no-mcp --no-extensions --no-skills --no-prompt-templates --no-approve \
               "Reply with exactly: ok" 2>"$PROBE_ERR") || rc=$? ;;
     *) warn_ "probe $model: no probe for harness $ORCHESTRA_HARNESS (only pi implements one)"; return ;;
@@ -1321,7 +1324,7 @@ print("\t".join([" ".join(sorted(set(ok))), " ".join(sorted(seen)), why.replace(
     *" $model "*|*" $bare "*) [ -z "$why" ] && { ok_ "probe $model: answered in ${took}s"; return; } ;;
   esac
   if [ "$rc" = 124 ]; then
-    fail_ "probe $model: no answer in 45s - the lane may be loaded with another model (a run on it would time out too)"
+    fail_ "probe $model: no answer in ${PROBE_SECS}s - the lane may be loaded with another model (a run on it would time out too)"
     return
   fi
   if [ -n "$why" ]; then
