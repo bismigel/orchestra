@@ -32,6 +32,9 @@ worker, with the paid-by-credits plan as the safety net.
 - The dispatch stays one command per line in the `case "$cmd" in` block (`tests/docs.sh` parses it to know which
   commands exist), so the logic lives in `run_or_scout`, not inline.
 - The `.pi` extension's `orchestra_run` tool inherits this for free: it shells out to `orchestra-worker run`.
+- **`scout` claims live in a different state dir** (`.scout/<task>`), so `cmd_scout` records `ORCHESTRA_LAST_STATE` too.
+  Missing that made the scout retry die on its own claim (`exec` keeps the pid, so `guard_running` sees a live run): the
+  first cut of this task shipped the bug, a scout on the local lane found it, and `tests/run.sh` now retries a scout.
 
 ## Owns
 - `bin/orchestra-worker` (`fallback_kind`, `fallback_profile`, `run_or_scout`, the dispatch lines, `ORCHESTRA_LAST_STATE`,

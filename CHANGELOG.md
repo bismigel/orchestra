@@ -1,6 +1,11 @@
 # Changelog
 
 ## 0.8.0 (unreleased)
+- **Scouts fall back too.** The fallback released the run claim only for `run`, so a `scout` retry died on its own
+  live claim (`exec` keeps the pid) and silently never happened. `cmd_scout` now records the state dir the same way, and
+  `tests/run.sh` retries a scout through the flaky harness. Found by a worker on the local lane reviewing the fallback
+  code — the egress-log and `egress_stop` concerns it also raised do not apply (the log is per attempt and
+  `egress_stop` already runs before the function returns).
 - **One fallback attempt on another model.** `ORCHESTRA_FALLBACK_PROFILE=<profile>` retries a `run` or `scout` once
   under that profile when the attempt ends in a way another model could fix: a timeout (124), no valid report (4), or
   a harness/transport error (any other nonzero code). A budget stop (5), a model-policy stop (3), a usage error (2) and
