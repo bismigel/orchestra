@@ -85,6 +85,11 @@ widgets ([examples/pi/workers.ts](../examples/pi/workers.ts)).
 Exit codes: `0` ran and reported · `3` a disallowed model answered: discard the run · `4` no valid report ·
 `124` timed out · other: the harness failed (read `.orchestra/runs/run-N.err`).
 
+If the exit is one a different model could fix (`124`, `4`, a harness error) and `ORCHESTRA_FALLBACK_PROFILE` is set,
+that is the exit of the **first** attempt: the card after it names the attempt it replaced, and the run that matters is
+the next one (`run 2`), because the retry continues in the same worktree. A budget stop, a policy stop and Ctrl-C
+never retry, so those exits are final.
+
 Then, in this order:
 1. `orchestra-worker review <task>`: one screen with how the run ended, **blocking** questions (decide each one),
    **assumed** calls (skim: small choices the worker made where the spec was silent), files changed **outside** the

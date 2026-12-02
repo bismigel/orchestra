@@ -55,7 +55,8 @@ main() {
   ORCHESTRA_HERE=$here
   local cmd=${1:-}; shift || true
   case "$cmd" in
-    run) cmd_run "$here" "$@" ;;
+    run) run_or_scout run "$here" "$@" ;;
+    scout) run_or_scout scout "$here" "$@" ;;
     summary) cmd_summary "$here" "$@" ;;
     diff) cmd_diff "$here" "$@" ;;
     prove) cmd_prove "$here" "$@" ;;
@@ -63,7 +64,6 @@ main() {
     status|ps) cmd_status "$here" "$@" ;;
     watch) cmd_watch "$here" "$@" ;;
     review) cmd_review "$here" "$@" ;;
-    scout) cmd_scout "$here" "$@" ;;
     artifact) cmd_artifact "$here" "$@" ;;
     board) cmd_board "$here" "$@" ;;
     clean) cmd_clean "$here" "$@" ;;
@@ -99,6 +99,11 @@ load_config() {
   [ -z "${ORCHESTRA_ROUTER_EXT:-}" ] || die "ORCHESTRA_ROUTER_EXT was removed (0.8): unset it and set ORCHESTRA_MODEL to a real model, e.g. deepseek/deepseek-flash with ORCHESTRA_THINKING=low"
   ORCHESTRA_THINKING=${ORCHESTRA_THINKING:-low}
   ORCHESTRA_TIMEOUT=${ORCHESTRA_TIMEOUT:-45m}
+  # Fallback: one retry on another model profile when a run ends in a way another model could fix.
+  ORCHESTRA_FALLBACK_PROFILE=${ORCHESTRA_FALLBACK_PROFILE:-}          # empty: never fall back
+  ORCHESTRA_FALLBACK_ON=${ORCHESTRA_FALLBACK_ON:-timeout,no-report,error}
+  ORCHESTRA_FALLBACK_FROM=${ORCHESTRA_FALLBACK_FROM:-}                # set on the fallback run: no second retry
+  ORCHESTRA_FALLBACK_EXIT=${ORCHESTRA_FALLBACK_EXIT:-}                # the exit of the attempt that fell back
   ORCHESTRA_KEY_ENV=${ORCHESTRA_KEY_ENV:-}
   ORCHESTRA_KEY_CMD=${ORCHESTRA_KEY_CMD:-}
   ORCHESTRA_SANDBOX=${ORCHESTRA_SANDBOX:-bwrap}
@@ -252,6 +257,7 @@ cmd_run() {
   fi
 
   local state="$wt/.orchestra"
+  ORCHESTRA_LAST_STATE=$state   # the fallback in main() releases this claim before re-execing
   mkdir -p "$state/sessions" "$state/runs" "$state/home"
   if [ -n "$prompt_spec" ]; then
     # An ad-hoc prompt becomes a minimal spec in the worktree, so a run needs no task-board file.
@@ -326,7 +332,7 @@ print(t)' "$tpl")
     [ -n "$key" ] || die "no API key: set ORCHESTRA_KEY_CMD or export $ORCHESTRA_KEY_ENV"
   fi
 
-  log "task $task run $n: harness $ORCHESTRA_HARNESS, model $ORCHESTRA_MODEL, profile $ORCHESTRA_PROFILE, thinking $ORCHESTRA_THINKING, timeout $ORCHESTRA_TIMEOUT${ORCHESTRA_MAX_COST:+, max cost \$$ORCHESTRA_MAX_COST}"
+  log "task $task run $n: harness $ORCHESTRA_HARNESS, model $ORCHESTRA_MODEL, profile $ORCHESTRA_PROFILE, thinking $ORCHESTRA_THINKING, timeout $ORCHESTRA_TIMEOUT${ORCHESTRA_MAX_COST:+, max cost \$$ORCHESTRA_MAX_COST}${ORCHESTRA_FALLBACK_FROM:+ (fallback from $ORCHESTRA_FALLBACK_FROM after exit ${ORCHESTRA_FALLBACK_EXIT:-?})}"
   local progress; progress=$(progress_script "$harness_file")
   check_budget_setup "$progress"
   write_run_state "$state" "$task" "$n" "$wt" "$ORCHESTRA_MODEL" "$ORCHESTRA_HARNESS" "$out.jsonl" "$progress"
@@ -352,8 +358,12 @@ print(t)' "$tpl")
   elif ! check_report "$state/report.json" "$task"; then [ "$rc" = 0 ] && rc=4
   fi
   # The outcome outlives the run (run.json does not), so `review` can say how the run ended.
-  python3 -I -c 'import json,sys,time; json.dump({"exit":int(sys.argv[2]),"secs":int(sys.argv[3]),"finished_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())},open(sys.argv[1],"w"))' \
-    "$out.result.json" "$rc" "$secs"
+  python3 -I -c 'import json,sys,time
+d = {"exit": int(sys.argv[2]), "secs": int(sys.argv[3]), "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+if sys.argv[4]:
+    d["fallback_from"] = {"profile": sys.argv[4], "exit": int(sys.argv[5] or 0)}
+json.dump(d, open(sys.argv[1], "w"))' \
+    "$out.result.json" "$rc" "$secs" "${ORCHESTRA_FALLBACK_FROM:-}" "${ORCHESTRA_FALLBACK_EXIT:-}"
   print_summary "$task" "$state" "$n" "$rc" "$secs"
   herdr_notify_end "$task" "$rc" run
   git -C "$wt" status --short | grep -v '^?? \.orchestra/' | head -15 >&2 || true
@@ -648,6 +658,48 @@ if stale:
 PYSTATUS
 }
 
+# fallback_kind <rc>: the class of a failed run, or nothing when no other model could fix it. A budget stop, a
+# policy stop, a usage error and Ctrl-C are decisions, not accidents: retrying them on another model spends money
+# without changing the answer.
+fallback_kind() {
+  case "$1" in
+    0|2|3|5|130) return 0 ;;
+    124) printf 'timeout' ;;
+    4)   printf 'no-report' ;;
+    *)   printf 'error' ;;
+  esac
+}
+
+# fallback_profile <rc>: print the profile to retry under, or nothing. One retry only: the fallback run carries
+# ORCHESTRA_FALLBACK_FROM, so it never falls back again.
+fallback_profile() {
+  [ -n "$ORCHESTRA_FALLBACK_PROFILE" ] || return 0
+  [ -z "$ORCHESTRA_FALLBACK_FROM" ] || return 0
+  local kind; kind=$(fallback_kind "$1")
+  [ -n "$kind" ] || return 0
+  case ",$ORCHESTRA_FALLBACK_ON," in
+    *",$kind,"*) printf '%s' "$ORCHESTRA_FALLBACK_PROFILE" ;;
+  esac
+}
+
+# run_or_scout <cmd> <here> [args...]: run or scout, then retry once under ORCHESTRA_FALLBACK_PROFILE when the attempt
+# ended in a way another model could fix. The retry re-execs the CLI with the other profile, so the worktree, the run
+# numbering and the state are the ordinary path and both attempts stay in the history. The run claim is released first:
+# exec replaces this process, so the EXIT trap that normally releases it never runs.
+run_or_scout() {
+  local cmd=$1 here=$2; shift 2
+  local rc=0 fb from
+  "cmd_$cmd" "$here" "$@" || rc=$?
+  fb=$(fallback_profile "$rc")
+  [ -n "$fb" ] || return "$rc"
+  from=${ORCHESTRA_MODEL_PROFILE:-direct}
+  log "fallback: $from -> $fb (after exit $rc)"
+  [ -z "${ORCHESTRA_LAST_STATE:-}" ] || rm -f "$ORCHESTRA_LAST_STATE/run.json"
+  exec env ORCHESTRA_MODEL_PROFILE="$fb" ORCHESTRA_FALLBACK_FROM="$from" \
+    ORCHESTRA_FALLBACK_EXIT="$rc" ORCHESTRA_FALLBACK_PROFILE='' \
+    "$here/bin/orchestra-worker" "$cmd" "$@"
+}
+
 model_allowed() {
   local m=$1 a
   IFS=', ' read -r -a allowed <<< "$ORCHESTRA_ALLOWED_MODELS"
@@ -786,7 +838,7 @@ PY
 print_summary() {
   local task=$1 state=$2 n=$3 rc=$4 secs=${5:-}
   python3 -I - "$task" "$state" "$n" "$rc" "$secs" <<'PY' >&2
-import json, sys, glob
+import json, os, sys, glob
 task, state, n, rc, secs = sys.argv[1:]
 def load(p):
     try: return json.load(open(p))
@@ -820,6 +872,8 @@ if rows is not None:
     allow = sum(1 for r in rows if len(r) > 1 and r[1] == "allow")
     denied = sorted({r[2] for r in rows if len(r) > 2 and r[1] == "deny"})
     print(f"   egress    {allow} allowed · {len(denied)} host(s) denied" + (f": {', '.join(denied[:5])}" if denied else ""))
+if os.environ.get("ORCHESTRA_FALLBACK_FROM"):
+    print(f"   fallback  from {os.environ['ORCHESTRA_FALLBACK_FROM']} (exit {os.environ.get('ORCHESTRA_FALLBACK_EXIT') or '?'}), this attempt on run {n}")
 print(f"   next      orchestra-worker review {task}")
 PY
 }
@@ -1179,6 +1233,11 @@ cmd_doctor() {
     [ "$ORCHESTRA_SANDBOX" = bwrap ] || fail_ "ORCHESTRA_EGRESS_ALLOW needs ORCHESTRA_SANDBOX=bwrap"
   else echo "info  egress: the sandbox shares the host network (set ORCHESTRA_EGRESS_ALLOW to confine it)"; fi
   # Key: fetched, measured, never shown
+  if [ -n "$ORCHESTRA_FALLBACK_PROFILE" ]; then
+    ok_ "fallback: $ORCHESTRA_MODEL_PROFILE -> $ORCHESTRA_FALLBACK_PROFILE on $ORCHESTRA_FALLBACK_ON (one retry, then it stops)"
+  else
+    echo "info  fallback: none (ORCHESTRA_FALLBACK_PROFILE empty: a failed run stays failed)"
+  fi
   if [ -z "$ORCHESTRA_KEY_ENV" ]; then echo "info  no API key configured (ORCHESTRA_KEY_ENV empty: fine for local models)"
   else
     local k="" how
@@ -1470,7 +1529,7 @@ print(t)' "$here/prompts/scout.md")
     else key=${!ORCHESTRA_KEY_ENV:-}; fi
     [ -n "$key" ] || die "no API key: set ORCHESTRA_KEY_CMD or export $ORCHESTRA_KEY_ENV"
   fi
-  log "scout $task: read-only, model $ORCHESTRA_MODEL, timeout ${ORCHESTRA_SCOUT_TIMEOUT:-15m}"
+  log "scout $task: read-only, model $ORCHESTRA_MODEL, timeout ${ORCHESTRA_SCOUT_TIMEOUT:-15m}${ORCHESTRA_FALLBACK_FROM:+ (fallback from $ORCHESTRA_FALLBACK_FROM after exit ${ORCHESTRA_FALLBACK_EXIT:-?})}"
   local progress; progress=$(progress_script "$harness_file")
   check_budget_setup "$progress"
   guard_running "$state" "scout $task"

@@ -80,6 +80,62 @@ main() {
   done
   if [ "${modes%% *}" = none ]; then echo "skip bwrap run tests: bubblewrap cannot create namespaces here"; fi
 
+  # Fallback: one retry on another model profile, and only for the endings another model could fix. The primary
+  # attempt fails (FAKE_FAIL_CODE), the fallback attempt answers, and both attempts stay in the history.
+  local fcfg="$XDG_CONFIG_HOME/orchestra/config.env"
+  mkdir -p "$(dirname "$fcfg")"
+  cat > "$fcfg" <<'CONF'
+ORCHESTRA_MODEL_PROFILE=${ORCHESTRA_MODEL_PROFILE:-primary}
+case "$ORCHESTRA_MODEL_PROFILE" in
+primary) ORCHESTRA_MODEL=fake/worker-1 ;;
+second)  ORCHESTRA_MODEL=fake/worker-2 ;;
+CONF
+  printf 'esac
+ORCHESTRA_ALLOWED_MODELS=fake/worker-1,fake/worker-2
+' >> "$fcfg"
+  export ORCHESTRA_HARNESS="$root/tests/fixtures/flaky-harness.sh" ORCHESTRA_ALLOWED_MODELS=fake/worker-1,fake/worker-2
+  local fbase; fbase=$(dirname "$repo")/demo-worktrees
+  unset_model() { env -u ORCHESTRA_MODEL -u ORCHESTRA_ALLOWED_MODELS -u FAKE_MODEL "$@"; }
+  expect_rc 0 "fallback: a timeout retries once on the fallback profile" \
+    unset_model ORCHESTRA_SANDBOX=none FAKE_FAIL_CODE=124 ORCHESTRA_MODEL_PROFILE=primary ORCHESTRA_FALLBACK_PROFILE=second \
+    "$W" run "fb-1" --spec spec.md
+  has "fallback: the second attempt is run 2" "run 2 exit 0"
+  has "fallback: the card names the attempt it replaced" "fallback  from primary (exit 124)"
+  if grep -q '"model":"worker-2"' "$fbase/fb-1/.orchestra/runs/run-2.jsonl"; then ok "fallback: the second attempt used the fallback model"
+  else bad "fallback: the second attempt did not use the fallback model"; fi
+  if grep -q '"model":"worker-1"' "$fbase/fb-1/.orchestra/runs/run-1.jsonl"; then ok "fallback: the first attempt used the primary model"
+  else bad "fallback: the first attempt did not use the primary model"; fi
+  if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["fallback_from"]=={"profile":"primary","exit":124}, d' \
+       "$fbase/fb-1/.orchestra/runs/run-2.result.json" 2>/dev/null; then ok "fallback: the result record says which attempt fell back"
+  else bad "fallback: result.json does not record fallback_from"; fi
+  if [ ! -e "$fbase/fb-1/.orchestra/runs/run-3.jsonl" ]; then ok "fallback: exactly one retry"
+  else bad "fallback: a second retry happened"; fi
+
+  expect_rc 0 "fallback: a harness error also retries" \
+    unset_model ORCHESTRA_SANDBOX=none FAKE_FAIL_CODE=7 ORCHESTRA_MODEL_PROFILE=primary ORCHESTRA_FALLBACK_PROFILE=second \
+    "$W" run "fb-2" --spec spec.md
+  has "fallback: an error retry is run 2" "run 2 exit 0"
+
+  expect_rc 7 "fallback: ORCHESTRA_FALLBACK_ON=timeout ignores an error" \
+    unset_model ORCHESTRA_SANDBOX=none FAKE_FAIL_CODE=7 ORCHESTRA_MODEL_PROFILE=primary ORCHESTRA_FALLBACK_PROFILE=second \
+    ORCHESTRA_FALLBACK_ON=timeout "$W" run "fb-3" --spec spec.md
+  if [ ! -e "$fbase/fb-3/.orchestra/runs/run-2.jsonl" ]; then ok "fallback: no retry outside the allowed trigger set"
+  else bad "fallback: retried a code ORCHESTRA_FALLBACK_ON excluded"; fi
+
+  expect_rc 3 "fallback: a policy stop never falls back" \
+    unset_model ORCHESTRA_SANDBOX=none ORCHESTRA_MODEL_PROFILE=primary ORCHESTRA_FALLBACK_PROFILE=second \
+    FAKE_REPORT_MODEL=fake/other "$W" run "fb-4" --spec spec.md
+  if [ ! -e "$fbase/fb-4/.orchestra/runs/run-2.jsonl" ]; then ok "fallback: exit 3 does not retry"
+  else bad "fallback: exit 3 retried"; fi
+
+  expect_rc 124 "no ORCHESTRA_FALLBACK_PROFILE: a failure stays a failure" \
+    unset_model ORCHESTRA_SANDBOX=none FAKE_FAIL_CODE=124 ORCHESTRA_MODEL_PROFILE=primary \
+    "$W" run "fb-5" --spec spec.md
+  if [ ! -e "$fbase/fb-5/.orchestra/runs/run-2.jsonl" ]; then ok "fallback: off by default"
+  else bad "fallback: retried without ORCHESTRA_FALLBACK_PROFILE"; fi
+  export ORCHESTRA_HARNESS="$root/tests/fixtures/fake-harness.sh" ORCHESTRA_ALLOWED_MODELS=fake/worker-1
+  unset -f unset_model
+
   # The progress follower can exit on its own (it saw the end event) before the run kills it: the run must still
   # finish, write its usage and result files and print the card.
   expect_rc 0 "run survives a follower that already exited" env FAKE_MODEL=fake/worker-1 FAKE_END=1 ORCHESTRA_SANDBOX=none "$W" run "fend" --spec spec.md
