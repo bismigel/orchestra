@@ -38,5 +38,16 @@ rc=$(doc ORCHESTRA_MODEL=fake/worker-1 ORCHESTRA_KEY_ENV= ORCHESTRA_SANDBOX=none
 [ "$rc" = 0 ] && grep -q "warn  no ORCHESTRA_GATE" "$TMP/out" && ok "no gate is a warning, not a failure" || bad "no gate: rc $rc"
 rc=$(doc ORCHESTRA_MODEL=fake/worker-1 ORCHESTRA_KEY_ENV= ORCHESTRA_SANDBOX=none ORCHESTRA_ALLOW_UNSANDBOXED=1 ORCHESTRA_DEVENV_CMD=false)
 [ "$rc" = 1 ] && grep -q "ORCHESTRA_DEVENV_CMD failed" "$TMP/out" && ok "a failing dev environment fails" || bad "devenv: rc $rc"
+# --probe: opt-in only, and it says so when the harness has no probe (no network, no model call here).
+rc=$( ( cd "$TMP/repo" && env ORCHESTRA_MODEL=fake/worker-1 ORCHESTRA_KEY_ENV= ORCHESTRA_SANDBOX=none \
+        ORCHESTRA_ALLOW_UNSANDBOXED=1 ORCHESTRA_HARNESS="$ROOT/tests/fixtures/fake-harness.sh" \
+        "$W" doctor --probe ) > "$TMP/out" 2>&1; echo $? )
+[ "$rc" = 0 ] && grep -q "warn  probe fake/worker-1: no probe for harness" "$TMP/out" \
+  && ok "--probe on a harness without a probe is a warning" || bad "probe: rc $rc"
+if ! ( cd "$TMP/repo" && env ORCHESTRA_MODEL=fake/worker-1 "$W" doctor ) > "$TMP/out" 2>&1 && \
+   ! grep -q "probe " "$TMP/out"; then ok "doctor does not probe without --probe"; else bad "doctor probed without --probe"; fi
+rc=$( ( cd "$TMP/repo" && env ORCHESTRA_MODEL=fake/worker-1 "$W" doctor --nonsense ) > "$TMP/out" 2>&1; echo $? )
+[ "$rc" = 2 ] && ok "an unknown doctor option exits 2" || bad "doctor option: rc $rc"
+
 echo "doctor: $pass passed, $fail failed"
 [ "$fail" = 0 ]

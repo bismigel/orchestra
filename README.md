@@ -235,7 +235,7 @@ rotation) and `ops-incident`. They are installed only with `./install.sh --ops`.
 | `orchestra-worker artifact <id>` | collect a task's report, diff and proofs as an artifact (`--local`, `--open`) |
 | `orchestra-worker board sync` / `status` / `context` | mirror task files to forge issues, read the board, or render a task's context |
 | `orchestra-worker clean` / `history` | archive and remove landed worktrees / every task's runs, tokens and cost |
-| `orchestra-worker doctor` / `guide --list` / `guide <name> --toc` | check the setup / read a guide a piece at a time |
+| `orchestra-worker doctor [--probe]` / `guide --list` / `guide <name> --toc` | check the setup (with `--probe`, make one real turn per model — the primary and the fallback — so a renamed or removed model is caught before a run) / read a guide a piece at a time |
 | `orchestra-worker profile [list | <name>]` | show the active model profile, list every profile with its model, or switch the default (model+key pair) in the user config |
 | `orchestra-worker run <id> --lane <name>` | pick the GPU lane for this run (the profile's lane otherwise); the switch happens on the workstation, never in the sandbox |
 | `orchestra-task lint` | the mechanical half of the definition of ready |
