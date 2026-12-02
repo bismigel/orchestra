@@ -1,6 +1,17 @@
 # Changelog
 
 ## 0.8.0 (unreleased)
+- **A worker profile can name its GPU lane.** `ORCHESTRA_LANE=<lane>` in a profile (or `--lane <lane>` per run,
+  with the model from `ORCHESTRA_LANE_MODELS`) makes `run` and `scout` run the lane command on the **workstation**
+  before the run — `lane <name>`, which blocks until the alias answers — and abort the run with the lane's own message
+  if it never comes up. It never runs inside the sandbox, which has no kubectl, kubeconfig or `~/.config/bakuran`, and
+  a failed switch creates no worktree, claim or state. Safety: a lane listed in `ORCHESTRA_LANE_PROTECTED` (default
+  `gemma`, another product's production) is never evicted without `--evict-lane` / `ORCHESTRA_LANE_EVICT=1`, and the
+  refusal names whose production it interrupts; a lane that already serves the model is simply re-verified, not
+  switched. `--dry-run` decides and reports (including a blocked eviction) without switching anything, and `doctor`
+  prints the lane, what is loaded now and whether eviction is allowed. New `tests/lane.sh` with a fake lane command:
+  no lane on the profile calls nothing, a protected lane is refused then allowed with the flag, a lane that never
+  answers stops the run before any worktree, and `--lane` takes the model from the map.
 - **Scouts fall back too.** The fallback released the run claim only for `run`, so a `scout` retry died on its own
   live claim (`exec` keeps the pid) and silently never happened. `cmd_scout` now records the state dir the same way, and
   `tests/run.sh` retries a scout through the flaky harness. Found by a worker on the local lane reviewing the fallback

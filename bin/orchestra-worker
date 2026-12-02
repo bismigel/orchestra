@@ -104,6 +104,14 @@ load_config() {
   ORCHESTRA_FALLBACK_ON=${ORCHESTRA_FALLBACK_ON:-timeout,no-report,error}
   ORCHESTRA_FALLBACK_FROM=${ORCHESTRA_FALLBACK_FROM:-}                # set on the fallback run: no second retry
   ORCHESTRA_FALLBACK_EXIT=${ORCHESTRA_FALLBACK_EXIT:-}                # the exit of the attempt that fell back
+  # GPU lane (malunggay-ai): one model holds the card, so a profile on a lane that is not loaded cannot start.
+  # A profile may set ORCHESTRA_LANE=<lane>; the switch happens HERE, outside the sandbox, because the worker has no
+  # kubectl, kubeconfig or ~/.config/bakuran. Empty ORCHESTRA_LANE_CMD turns the whole feature off.
+  ORCHESTRA_LANE_CMD=${ORCHESTRA_LANE_CMD:-}
+  ORCHESTRA_LANE_PROTECTED=${ORCHESTRA_LANE_PROTECTED:-gemma}   # loaded lanes never evicted without consent
+  ORCHESTRA_LANE_EVICT=${ORCHESTRA_LANE_EVICT:-0}               # 1 (or --evict-lane): allow evicting a protected lane
+  ORCHESTRA_LANE_MODELS=${ORCHESTRA_LANE_MODELS:-}               # <lane>=<provider/model>,... for --lane
+  ORCHESTRA_LANE=${ORCHESTRA_LANE:-}                             # the lane this profile needs; set by the profile
   ORCHESTRA_KEY_ENV=${ORCHESTRA_KEY_ENV:-}
   ORCHESTRA_KEY_CMD=${ORCHESTRA_KEY_CMD:-}
   ORCHESTRA_SANDBOX=${ORCHESTRA_SANDBOX:-bwrap}
@@ -168,7 +176,7 @@ lint_task_spec() {
 
 cmd_run() {
   local here=$1; shift
-  local task="" spec="" wt="" feedback="" prompt_spec="" dry=0 allow_stale=0 skip_lint=0 local_wt=0
+  local task="" spec="" wt="" feedback="" prompt_spec="" dry=0 allow_stale=0 skip_lint=0 local_wt=0 lane_want=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --spec) spec=${2:?}; shift 2 ;;
@@ -179,11 +187,13 @@ cmd_run() {
       --allow-stale) allow_stale=1; shift ;;
       --skip-lint) skip_lint=1; shift ;;
       --local-worktree) local_wt=1; shift ;;
+      --lane) lane_want=${2:?}; shift 2 ;;
+      --evict-lane) ORCHESTRA_LANE_EVICT=1; shift ;;
       -*) die "unknown option $1" ;;
       *) [ -z "$task" ] || die "one task id only"; task=$1; shift ;;
     esac
   done
-  [ -n "$task" ] || die "usage: orchestra-worker run <task-id> (--spec <file> | --prompt <text>) [--worktree <dir>] [--feedback <file>] [--allow-stale] [--skip-lint] [--local-worktree]"
+  [ -n "$task" ] || die "usage: orchestra-worker run <task-id> (--spec <file> | --prompt <text>) [--worktree <dir>] [--feedback <file>] [--allow-stale] [--skip-lint] [--local-worktree] [--lane <name>] [--evict-lane]"
   [[ $task =~ ^[A-Za-z0-9._-]+$ ]] || die "task id may contain letters, digits, . _ - only"
   if [ -n "$prompt_spec" ]; then
     [ -z "$spec" ] || die "--prompt and --spec are mutually exclusive"
@@ -192,6 +202,7 @@ cmd_run() {
 
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "run inside a git repository"
   load_config "$repo"
+  apply_lane_override "$lane_want"
   [ "$ORCHESTRA_WORKTREE_LOCAL" != 1 ] || local_wt=1
   local harness_file="$here/lib/harness/$ORCHESTRA_HARNESS.sh"
   case "$ORCHESTRA_HARNESS" in */*) harness_file=$(realpath -m "$ORCHESTRA_HARNESS") ;; esac   # a path: custom harness
@@ -199,6 +210,7 @@ cmd_run() {
   # shellcheck disable=SC1090
   . "$harness_file"
   model_allowed "$ORCHESTRA_MODEL" || die "ORCHESTRA_MODEL $ORCHESTRA_MODEL is not in ORCHESTRA_ALLOWED_MODELS"
+  resolve_lane "run $task" "$dry"
 
   # A spec on the task board is linted before the worktree, so a broken spec costs no worker run. Only a first run
   # with --spec: --prompt has no board file, and --feedback is a later round on an already accepted spec.
@@ -680,6 +692,65 @@ fallback_profile() {
   case ",$ORCHESTRA_FALLBACK_ON," in
     *",$kind,"*) printf '%s' "$ORCHESTRA_FALLBACK_PROFILE" ;;
   esac
+}
+
+# apply_lane_override <lane>: --lane picks a lane per run without a profile. The lane's model comes from
+# ORCHESTRA_LANE_MODELS (<lane>=<provider/model>,...); a lane missing from the map keeps the profile's model.
+apply_lane_override() {
+  [ -n "$1" ] || return 0
+  ORCHESTRA_LANE=$1
+  local pair
+  for pair in ${ORCHESTRA_LANE_MODELS//,/ }; do
+    case "$pair" in "$1"=*) ORCHESTRA_MODEL=${pair#*=} ;; esac
+  done
+}
+
+# lane_loaded: the lanes with a ready replica right now, from ORCHESTRA_LANE_CMD status. "llm-gemma4  1" is the
+# gemma lane; strata and the other llm-* deployments are the rest. A line without a ready replica is not loaded.
+lane_loaded() {
+  local out; out=$($ORCHESTRA_LANE_CMD status 2>/dev/null) || return 0
+  local dep ready
+  while read -r dep ready; do
+    [ "$ready" = 1 ] || continue
+    case "$dep" in
+      llm-gemma4) printf 'gemma\n' ;;
+      llm-qwen38-27b) printf 'qwen27b\n' ;;
+      llm-gptoss) printf 'gptoss\n' ;;
+      strata) printf 'strata\n' ;;   # coder or inkling: both are evictable by default
+    esac
+  done <<< "$out"
+}
+
+# resolve_lane <what>: make the profile's lane the loaded one, or fail the run before anything is created. Never
+# switches a lane that is already serving what we need, and never evicts a protected lane (shortlist production on
+# gemma) without an explicit opt-in: that is a decision, so it is the orchestrator's to make, in one line.
+resolve_lane() {
+  local what=$1 want=$ORCHESTRA_LANE dry=${2:-0}
+  [ -n "$want" ] || return 0
+  [ -n "$ORCHESTRA_LANE_CMD" ] || die "ORCHESTRA_LANE=$want needs ORCHESTRA_LANE_CMD (e.g. 'lane'); the switch happens on the workstation, never in the sandbox"
+  local loaded; loaded=$(lane_loaded)
+  local prot
+  for prot in $ORCHESTRA_LANE_PROTECTED; do
+    case " $loaded " in
+      *" $prot "*) [ "$want" = "$prot" ] || {
+        [ "$ORCHESTRA_LANE_EVICT" = 1 ] || die "lane $want would evict $prot, which is another product's production lane: rerun with --evict-lane (ORCHESTRA_LANE_EVICT=1) if that is intended, or pick the $prot profile"
+        log "warning: evicting the protected $prot lane for $want (ORCHESTRA_LANE_EVICT=1)"
+      } ;;
+    esac
+  done
+  # Idempotent when the lane already holds what we need: the lane command verifies the alias answers and returns.
+  # A dry run decides and reports, but changes nothing.
+  if [ "$dry" = 1 ] || [ "${DRY_RUN:-}" = 1 ]; then
+    log "dry run: would ensure lane $want is loaded (loaded: $(echo ${loaded:-none} | tr '\n' ' ')); nothing was switched"
+    return 0
+  fi
+  log "$what: ensuring lane $want is loaded${loaded:+ (loaded: $(echo $loaded | tr '\n' ' '))}"
+  local out rc=0
+  out=$($ORCHESTRA_LANE_CMD "$want" 2>&1) || rc=$?
+  if [ "$rc" != 0 ]; then
+    printf '%s\n' "$out" >&2
+    die "lane $want did not come up (exit $rc): the run was not started"
+  fi
 }
 
 # run_or_scout <cmd> <here> [args...]: run or scout, then retry once under ORCHESTRA_FALLBACK_PROFILE when the attempt
@@ -1233,6 +1304,15 @@ cmd_doctor() {
     [ "$ORCHESTRA_SANDBOX" = bwrap ] || fail_ "ORCHESTRA_EGRESS_ALLOW needs ORCHESTRA_SANDBOX=bwrap"
   else echo "info  egress: the sandbox shares the host network (set ORCHESTRA_EGRESS_ALLOW to confine it)"; fi
   # Key: fetched, measured, never shown
+  if [ -n "$ORCHESTRA_LANE" ]; then
+    if [ -z "$ORCHESTRA_LANE_CMD" ]; then
+      fail_ "lane: ORCHESTRA_LANE=$ORCHESTRA_LANE but ORCHESTRA_LANE_CMD is empty (set it to 'lane')"
+    else
+      ok_ "lane: $ORCHESTRA_LANE via $ORCHESTRA_LANE_CMD (loaded now: $(lane_loaded | tr '\n' ' '), protected: $ORCHESTRA_LANE_PROTECTED; evict allowed: $ORCHESTRA_LANE_EVICT)"
+    fi
+  else
+    echo "info  lane: none (a profile may set ORCHESTRA_LANE; ORCHESTRA_LANE_CMD enables the switch)"
+  fi
   if [ -n "$ORCHESTRA_FALLBACK_PROFILE" ]; then
     ok_ "fallback: $ORCHESTRA_MODEL_PROFILE -> $ORCHESTRA_FALLBACK_PROFILE on $ORCHESTRA_FALLBACK_ON (one retry, then it stops)"
   else
@@ -1439,26 +1519,30 @@ cmd_clean() {
 # repository: the checkout and the git directory are mounted read-only, and its only writable place is its own home.
 # Output: <repo>-worktrees/.scout/<task>/scout.json (shape in prompts/scout.md), and a short view of it.
 cmd_scout() {
-  local here=$1; shift; local task="" spec="" prompt_spec="" want_state=0
+  local here=$1; shift; local task="" spec="" prompt_spec="" want_state=0 lane_want=""
   while [ $# -gt 0 ]; do case "$1" in
     --spec) spec=${2:?}; shift 2 ;;
     --prompt) prompt_spec=${2:?}; shift 2 ;;
     --state) want_state=1; shift ;;
+    --lane) lane_want=${2:?}; shift 2 ;;
+    --evict-lane) ORCHESTRA_LANE_EVICT=1; shift ;;
     -*) die "unknown option $1" ;;
     *) task=$1; shift ;;
   esac; done
-  [ -n "$task" ] && { [ -n "$spec" ] || [ -n "$prompt_spec" ]; } || die "usage: orchestra-worker scout <task-id> (--spec <file> | --prompt <text>) [--state]"
+  [ -n "$task" ] && { [ -n "$spec" ] || [ -n "$prompt_spec" ]; } || die "usage: orchestra-worker scout <task-id> (--spec <file> | --prompt <text>) [--state] [--lane <name>] [--evict-lane]"
   [ -z "$spec" ] || [ -z "$prompt_spec" ] || die "--spec and --prompt are mutually exclusive"
   [[ $task =~ ^[A-Za-z0-9._-]+$ ]] || die "task id may contain letters, digits, . _ - only"
   [ -z "$spec" ] || [ -f "$spec" ] || die "spec not found: $spec"
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "run inside a git repository"
   load_config "$repo"
+  apply_lane_override "$lane_want"
   local harness_file="$here/lib/harness/$ORCHESTRA_HARNESS.sh"
   case "$ORCHESTRA_HARNESS" in */*) harness_file=$(realpath -m "$ORCHESTRA_HARNESS") ;; esac
   [ -f "$harness_file" ] || die "unknown harness '$ORCHESTRA_HARNESS' (lib/harness/*.sh, or a path to a .sh file)"
   # shellcheck disable=SC1090
   . "$harness_file"
   model_allowed "$ORCHESTRA_MODEL" || die "ORCHESTRA_MODEL $ORCHESTRA_MODEL is not in ORCHESTRA_ALLOWED_MODELS"
+  resolve_lane "scout $task" 0
 
   # A spec on the task board is linted first, but a scout reads a draft: problems are reported, never fatal.
   if [ -n "$spec" ]; then
