@@ -721,6 +721,18 @@ lane_loaded() {
   done <<< "$out"
 }
 
+# lane_is_ready <lane>: whether the lane is loaded now. One strata deployment serves both coder and inkling (its env
+# decides which), so `strata` satisfies either - the honest answer for "could a run on this lane start", which is all
+# doctor asks. resolve_lane still asks the lane command to be sure.
+lane_is_ready() {
+  local want=$1 loaded; loaded=" $(lane_loaded | tr '\n' ' ')"
+  case "$loaded" in
+    *" $want "*) return 0 ;;
+    *" strata "*) case "$want" in coder|inkling|coder256) return 0 ;; esac ;;
+  esac
+  return 1
+}
+
 # resolve_lane <what>: make the profile's lane the loaded one, or fail the run before anything is created. Never
 # switches a lane that is already serving what we need, and never evicts a protected lane (shortlist production on
 # gemma) without an explicit opt-in: that is a decision, so it is the orchestrator's to make, in one line.
@@ -1266,7 +1278,7 @@ probe_model() {
       local pi_bin; pi_bin=$(readlink -f "$(command -v pi 2>/dev/null)") || { fail_ "probe $model: pi not on PATH"; return; }
       # pi answers with its DEFAULT model when the pattern matches nothing (it only warns), so the exit code proves
       # nothing: the model that actually answered is what this checks.
-      out=$(timeout 90 "$pi_bin" -p --mode json --model "$model" --models "$model" --thinking off \
+      out=$(timeout 45 "$pi_bin" -p --mode json --model "$model" --models "$model" --thinking off \
               --no-mcp --no-extensions --no-skills --no-prompt-templates --no-approve \
               "Reply with exactly: ok" 2>"$PROBE_ERR") || rc=$? ;;
     *) warn_ "probe $model: no probe for harness $ORCHESTRA_HARNESS (only pi implements one)"; return ;;
@@ -1308,6 +1320,10 @@ print("\t".join([" ".join(sorted(set(ok))), " ".join(sorted(seen)), why.replace(
   case " $answered " in
     *" $model "*|*" $bare "*) [ -z "$why" ] && { ok_ "probe $model: answered in ${took}s"; return; } ;;
   esac
+  if [ "$rc" = 124 ]; then
+    fail_ "probe $model: no answer in 45s - the lane may be loaded with another model (a run on it would time out too)"
+    return
+  fi
   if [ -n "$why" ]; then
     fail_ "probe $model: did not answer (${took}s): $why"
   elif [ -n "$answered" ]; then
@@ -1316,7 +1332,10 @@ print("\t".join([" ".join(sorted(set(ok))), " ".join(sorted(seen)), why.replace(
     fail_ "probe $model: no model answered in ${took}s: $(head -c 160 "$PROBE_ERR" 2>/dev/null | tr '\n' ' ')"
   else
     # The harness's own last line is the most useful thing to show, and it names the model when the provider refuses.
-    fail_ "probe $model: failed (exit $rc) in ${took}s: $(printf '%s\n' "$out" | grep -iE 'error|not found|not loaded|unauthor|model' | tail -1 | cut -c1-160)"
+    local why2
+    why2=$( (grep -iE 'error|not found|not loaded|unauthor|invalid' "$PROBE_ERR" 2>/dev/null; \
+              printf '%s\n' "$out" | grep -o '"errorMessage":"[^"]*"' ) | tail -1 | cut -c1-160)
+    fail_ "probe $model: failed (exit $rc) in ${took}s: ${why2:-no reason reported}"
   fi
 }
 
@@ -1375,8 +1394,11 @@ cmd_doctor() {
   if [ -n "$ORCHESTRA_LANE" ]; then
     if [ -z "$ORCHESTRA_LANE_CMD" ]; then
       fail_ "lane: ORCHESTRA_LANE=$ORCHESTRA_LANE but ORCHESTRA_LANE_CMD is empty (set it to 'lane')"
-    else
+    elif lane_is_ready "$ORCHESTRA_LANE"; then
       ok_ "lane: $ORCHESTRA_LANE via $ORCHESTRA_LANE_CMD (loaded now: $(lane_loaded | tr '\n' ' '), protected: $ORCHESTRA_LANE_PROTECTED; evict allowed: $ORCHESTRA_LANE_EVICT)"
+    else
+      # Configured but not runnable right now: the run would stop at the lane guard, so say it here.
+      warn_ "lane: $ORCHESTRA_LANE is not loaded (loaded now: $(lane_loaded | tr '\n' ' ')); a run on this profile stops at the lane guard"
     fi
   else
     echo "info  lane: none (a profile may set ORCHESTRA_LANE; ORCHESTRA_LANE_CMD enables the switch)"
@@ -1443,7 +1465,14 @@ cmd_doctor() {
   elif [ "${HERDR_ENV:-}" = 1 ]; then warn_ "herdr: HERDR_ENV=1 but herdr is not on PATH"
   else echo "info  herdr: not in a herdr pane (optional)"; fi
   if [ "$probe" = 1 ]; then
-    if [ -n "$ORCHESTRA_MODEL" ]; then probe_model "$ORCHESTRA_MODEL"; fi
+    local lane_ready=1
+    if [ -n "$ORCHESTRA_LANE" ] && [ -n "$ORCHESTRA_LANE_CMD" ] && ! lane_is_ready "$ORCHESTRA_LANE"; then
+      lane_ready=0
+      if [ "$lane_ready" = 0 ]; then
+        echo "info  probe: skipped - lane $ORCHESTRA_LANE is not loaded (a run would fail at the lane, not at the model)"
+      fi
+    fi
+    if [ "$lane_ready" = 1 ] && [ -n "$ORCHESTRA_MODEL" ]; then probe_model "$ORCHESTRA_MODEL"; fi
     if [ -n "$ORCHESTRA_FALLBACK_PROFILE" ]; then
       local fb_name=$ORCHESTRA_FALLBACK_PROFILE fb_model
       fb_model=$(
