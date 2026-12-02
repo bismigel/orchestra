@@ -15,6 +15,9 @@ templates are in the directory printed by `orchestra-worker guide templates`). E
   everything else and record it in `docs/plan/decisions.md`.
 - The planning pack in the repository is the state: resume from the files, never from memory.
 - Every hard rule (data, privacy, security, money) must be testable, and every task must leave no judgment call open.
+- **Floorplan, when it is installed** (`docs/planning-guide.md`, Discover and Design): map the code that already exists
+  before the first round, and after Decide ask for a **blueprint** of the system being planned — its open questions
+  become `decisions.md` rows before Decompose. The pack stays the source of truth and `floorplan/` is never committed.
 - **Decompose/Check**: run `orchestra-worker board sync` to mirror the task files to forge issues (labels, wave
   milestones); context artifacts are for visual tasks only (`artifact: visual` or a referenced wireframe); with
   `ORCHESTRA_BOARD=off` or no reachable forge, the local board stands.

@@ -198,8 +198,9 @@ flowchart LR
 Workers do better work from better specs, so orchestra also helps you write them:
 - **`plan`** (skill `orchestra-plan`): a planning session for a new project: brief, numbered decisions, scope and
   MVP line, architecture, HTML wireframes, and a board of worker-ready tasks. Checkpoints you approve; the planning
-  pack in the repository is the state. See [docs/planning-guide.md](docs/planning-guide.md) and
-  [templates/](templates/).
+  pack in the repository is the state. With the [Floorplan](https://github.com/haydenschmitty/floorplan) skill
+  installed it also maps the code you already have and blueprints the system you are planning. See
+  [docs/planning-guide.md](docs/planning-guide.md) and [templates/](templates/).
 - **`refine`** (also skill `orchestra-plan`): brings tasks up to the definition of ready. Its mechanical half is a CLI
   (`orchestra-task lint`: front matter, ownership overlaps, paths, runnable acceptance, `proof:` lines,
   dependencies, out of scope), the legwork half is the scout, and the judgment half is yours.

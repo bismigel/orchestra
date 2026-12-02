@@ -1,6 +1,11 @@
 # Changelog
 
 ## 0.8.0 (unreleased)
+- **Floorplan in planning.** `guide planning` (and the `orchestra-plan` skill) now says when to use the optional
+  [Floorplan](https://github.com/haydenschmitty/floorplan) skill: in Discover, a map of the code you already have
+  (parts, files, endpoints in plain words, plus a health check of the usual AI-built-app holes), and after Decide a
+  **blueprint** of the system the plan will build, whose open design questions become `decisions.md` rows before
+  Decompose. The pack stays the source of truth, the map is never committed, and without the skill nothing changes.
 - **Pick the worker model from a list.** `orchestra-worker profile list [--json]` prints every profile with the model
   it produces, marks the active one and flags a profile whose model is outside `ORCHESTRA_ALLOWED_MODELS`; it never
   runs the key command. In pi, `/workermodel` opens that list as a picker (up/down, enter switches, esc cancels) and
