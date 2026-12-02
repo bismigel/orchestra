@@ -1255,16 +1255,84 @@ print(json.dumps({"current": cur or None, "profiles": out}, indent=2))
   [ -z "$env_profile" ] || printf 'note: ORCHESTRA_MODEL_PROFILE=%s in the environment still overrides this file\n' "$env_profile"
 }
 
+# probe_model <model>: one real 1-word turn through the harness, because registration is not reachability. A model
+# renamed or removed at the provider looks exactly like a lane window (a 404) to a run's first turn, and the fallback
+# would paper over it by moving every run elsewhere - so doctor --probe is the place to find out instead. Never runs
+# by default: it costs one small request per model and needs the network.
+probe_model() {
+  local model=$1 out rc=0 t0=$SECONDS
+  case "$ORCHESTRA_HARNESS" in
+    pi)
+      local pi_bin; pi_bin=$(readlink -f "$(command -v pi 2>/dev/null)") || { fail_ "probe $model: pi not on PATH"; return; }
+      # pi answers with its DEFAULT model when the pattern matches nothing (it only warns), so the exit code proves
+      # nothing: the model that actually answered is what this checks.
+      out=$(timeout 90 "$pi_bin" -p --mode json --model "$model" --models "$model" --thinking off \
+              --no-mcp --no-extensions --no-skills --no-prompt-templates --no-approve \
+              "Reply with exactly: ok" 2>"$PROBE_ERR") || rc=$? ;;
+    *) warn_ "probe $model: no probe for harness $ORCHESTRA_HARNESS (only pi implements one)"; return ;;
+  esac
+  local took=$((SECONDS - t0))
+  # A failed turn still names the model it was addressed to, so "which model" alone is not enough: a probe passes only
+  # on a turn that answered.
+  local answered="" why=""
+  if [ "$ORCHESTRA_HARNESS" = pi ] && [ -n "$out" ]; then
+    local parsed
+    parsed=$(printf '%s\n' "$out" | python3 -I -c '
+import json, sys
+ok, seen, why = [], set(), ""
+for line in sys.stdin:
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    m = e.get("message")
+    if e.get("type") != "message_end" or not isinstance(m, dict) or m.get("role") != "assistant":
+        continue
+    model = m.get("model") or ""
+    prov = m.get("provider") or ""
+    name = prov + "/" + model if prov and model else model
+    if model:
+        seen.add(name)
+    err = m.get("errorMessage") or ""
+    stop = m.get("stopReason") or ""
+    if err:
+        why = why or err
+    elif stop in ("stop", "toolUse") and model:
+        ok.append(name)
+print("\t".join([" ".join(sorted(set(ok))), " ".join(sorted(seen)), why.replace("\t", " ").replace("\n", " ")[:200]]))')
+    answered=$(printf '%s' "$parsed" | cut -f1)
+    why=$(printf '%s' "$parsed" | cut -f3)
+    [ -n "$answered" ] || answered=$(printf '%s' "$parsed" | cut -f2)
+  fi
+  local bare=${model##*/}
+  case " $answered " in
+    *" $model "*|*" $bare "*) [ -z "$why" ] && { ok_ "probe $model: answered in ${took}s"; return; } ;;
+  esac
+  if [ -n "$why" ]; then
+    fail_ "probe $model: did not answer (${took}s): $why"
+  elif [ -n "$answered" ]; then
+    fail_ "probe $model: that model did not answer - the provider served '$answered' instead (renamed, removed, or not allowed for this key)"
+  elif [ "$rc" = 0 ]; then
+    fail_ "probe $model: no model answered in ${took}s: $(head -c 160 "$PROBE_ERR" 2>/dev/null | tr '\n' ' ')"
+  else
+    # The harness's own last line is the most useful thing to show, and it names the model when the provider refuses.
+    fail_ "probe $model: failed (exit $rc) in ${took}s: $(printf '%s\n' "$out" | grep -iE 'error|not found|not loaded|unauthor|model' | tail -1 | cut -c1-160)"
+  fi
+}
+
 # cmd_doctor: check everything a run depends on, before a run finds out. Never prints the API key: only its length
 # and a short fingerprint. Exit 1 when anything FAILs; warnings do not fail.
 cmd_doctor() {
   local here=$1; shift
+  local probe=0
+  case "${1:-}" in --probe) probe=1; shift ;; -*) die "unknown option $1" ;; esac
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "run inside a git repository"
   ORCHESTRA_NEEDS_MODEL=0 load_config "$repo"
   local nfail=0 nwarn=0
   ok_()   { echo "ok    $*"; }
   warn_() { echo "warn  $*"; nwarn=$((nwarn+1)); }
   fail_() { echo "FAIL  $*"; nfail=$((nfail+1)); }
+  local PROBE_ERR; PROBE_ERR=$(mktemp)   # pi's warnings, shown only when a probe fails
   local g="${XDG_CONFIG_HOME:-$HOME/.config}/orchestra/config.env" f
   for f in "$g" "$repo/.orchestra/config.env"; do
     if [ -f "$f" ]; then ok_ "config: $f"; else echo "info  config: $f (not present)"; fi
@@ -1374,6 +1442,24 @@ cmd_doctor() {
   elif herdr_on; then echo "info  herdr: in a herdr pane (ORCHESTRA_HERDR=$ORCHESTRA_HERDR)"
   elif [ "${HERDR_ENV:-}" = 1 ]; then warn_ "herdr: HERDR_ENV=1 but herdr is not on PATH"
   else echo "info  herdr: not in a herdr pane (optional)"; fi
+  if [ "$probe" = 1 ]; then
+    if [ -n "$ORCHESTRA_MODEL" ]; then probe_model "$ORCHESTRA_MODEL"; fi
+    if [ -n "$ORCHESTRA_FALLBACK_PROFILE" ]; then
+      local fb_name=$ORCHESTRA_FALLBACK_PROFILE fb_model
+      fb_model=$(
+        unset ORCHESTRA_MODEL ORCHESTRA_ALLOWED_MODELS ORCHESTRA_FALLBACK_PROFILE
+        export ORCHESTRA_MODEL_PROFILE="$fb_name"
+        for f in "$g" "${repo:-/nonexistent}/.orchestra/config.env"; do
+          # shellcheck disable=SC1090  # the config paths are not known statically
+          [ -f "$f" ] && { . "$f" >/dev/null 2>&1 || true; }
+        done
+        printf '%s' "${ORCHESTRA_MODEL:-}"
+      )
+      if [ -n "$fb_model" ]; then probe_model "$fb_model"
+      else warn_ "probe: fallback profile '$fb_name' produces no model"; fi
+    fi
+  fi
+  rm -f "$PROBE_ERR"
   echo "--- $nfail failed, $nwarn warning(s)"
   [ "$nfail" = 0 ]
 }

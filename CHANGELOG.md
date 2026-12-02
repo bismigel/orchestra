@@ -1,6 +1,11 @@
 # Changelog
 
 ## 0.8.0 (unreleased)
+- **`doctor --probe`.** One real 1-word turn per model in the profile — the primary and the fallback's — so a model the
+  provider has renamed, removed or no longer allows for the key is caught before a run instead of on its first turn. pi
+  answers with its default model when a pattern matches nothing, so the probe checks *which model answered*, not the exit
+  code, and prints the provider's own reason on failure (a `403 key_model_access` names the model). Off by default: it
+  costs one small request per model and needs the network. A harness without a probe is a warning, not a failure.
 - **A worker profile can name its GPU lane.** `ORCHESTRA_LANE=<lane>` in a profile (or `--lane <lane>` per run,
   with the model from `ORCHESTRA_LANE_MODELS`) makes `run` and `scout` run the lane command on the **workstation**
   before the run — `lane <name>`, which blocks until the alias answers — and abort the run with the lane's own message

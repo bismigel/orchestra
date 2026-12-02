@@ -81,6 +81,12 @@ quietly still going. For a live run it also shows tool calls, cost so far and wh
 every two seconds with each worker's last actions, for a person to keep open in a terminal. `--json` feeds editor
 widgets ([examples/pi/workers.ts](../examples/pi/workers.ts)).
 
+## Before a batch
+`orchestra-worker doctor --probe` makes one real turn per model — the profile's and its fallback's — and fails if the
+provider answers with a different model or refuses it. That is the case a run cannot tell apart from a bad lane: a
+renamed alias and an unloaded lane both look like a failed first turn, and the fallback would quietly move every run to
+the other model. Costs two small requests; run it when a lane, key or model list changed, not on every run.
+
 ## A lane per run
 On a host with one GPU serving several models, a profile may name its lane: `ORCHESTRA_LANE=coder` in the profile, or
 `--lane gemma` for one run. `run` and `scout` resolve it on the workstation before anything is created — the worker
