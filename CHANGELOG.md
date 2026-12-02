@@ -6,6 +6,11 @@
   (parts, files, endpoints in plain words, plus a health check of the usual AI-built-app holes), and after Decide a
   **blueprint** of the system the plan will build, whose open design questions become `decisions.md` rows before
   Decompose. The pack stays the source of truth, the map is never committed, and without the skill nothing changes.
+- **Pick the worker model from a list.** `orchestra-worker profile list [--json]` prints every profile with the model
+  it produces, marks the active one and flags a profile whose model is outside `ORCHESTRA_ALLOWED_MODELS`; it never
+  runs the key command. In pi, `/workermodel` opens that list as a picker (up/down, enter switches, esc cancels) and
+  completes names for `/workermodel <name>`, so switching the worker model no longer means typing an exact profile
+  name. `profile` alone still shows the active profile, and `/orchestra profile` now reads the same list.
 - **One shared herdr watch pane.** The herdr watch pane is now a single shared view of all running workers (auto and
   batch), reused across runs, instead of one pane per task; it closes itself when the last worker finishes and the
   next run opens a fresh one.

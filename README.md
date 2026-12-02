@@ -165,6 +165,8 @@ T39      stale    1h02m    1        -       -  process gone
 - **When a run ends** it prints a card: exit meaning, time, cost, blocking questions first, then the next command.
 - **stale** means the process is gone: never wait on a stale run. `--json` feeds editor widgets
   ([examples/pi/workers.ts](examples/pi/workers.ts) shows each worker's current action in pi).
+- **`/workermodel`** (pi, from `examples/pi/workers.ts`): picks the worker model profile from a list, the way
+  `/model` picks the session model, and marks the current one. `/workermodel <name>` switches without the list.
 
 ## What a worker can reach
 ```mermaid
@@ -234,7 +236,7 @@ rotation) and `ops-incident`. They are installed only with `./install.sh --ops`.
 | `orchestra-worker board sync` / `status` / `context` | mirror task files to forge issues, read the board, or render a task's context |
 | `orchestra-worker clean` / `history` | archive and remove landed worktrees / every task's runs, tokens and cost |
 | `orchestra-worker doctor` / `guide --list` / `guide <name> --toc` | check the setup / read a guide a piece at a time |
-| `orchestra-worker profile [name]` | show or switch the model profile (model+key pair) in the user config |
+| `orchestra-worker profile [list | <name>]` | show the active model profile, list every profile with its model, or switch the default (model+key pair) in the user config |
 | `orchestra-task lint` | the mechanical half of the definition of ready |
 
 Exit codes: `0` ok · `2` refused or misconfigured · `3` a disallowed model answered · `4` no valid report ·

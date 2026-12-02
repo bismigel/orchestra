@@ -35,6 +35,29 @@ function query(cwd) {
   });
 }
 
+// The worker model profiles come from `orchestra-worker profile list --json`, i.e. the case labels in the user's
+// config file. There is no second list in the extension to keep in sync with it.
+function profileList(cwd) {
+  return new Promise((resolve) => {
+    execFile(BIN, ["profile", "list", "--json"], { cwd, timeout: 5000 }, (err, stdout) => {
+      if (err) return resolve(null);
+      try {
+        resolve(JSON.parse(stdout));
+      } catch {
+        resolve(null);
+      }
+    });
+  });
+}
+
+function profileSwitch(cwd, name) {
+  return new Promise((resolve) => {
+    execFile(BIN, ["profile", name], { cwd, timeout: 5000 }, (err, stdout, stderr) => {
+      resolve(err ? `could not switch: ${String(stderr || err.message).trim()}` : String(stdout).trim());
+    });
+  });
+}
+
 export default function (pi) {
   let timer = null;
   let last = { runs: [], running: 0 };
@@ -125,6 +148,57 @@ export default function (pi) {
         );
       for (const r of stale)
         ctx.ui.notify(`${r.task} STALE (pid ${r.pid} gone) — /workers clean removes these`, "warning");
+    },
+  });
+
+  // /workermodel: the worker's model profile, picked from a list the way /model picks the session model.
+  // A switch rewrites the one default line in the user config (orchestra-worker profile <name>), so it lasts for
+  // later runs; a run already in flight keeps the model it started with, and a model outside
+  // ORCHESTRA_ALLOWED_MODELS is shown as such instead of being offered as a normal choice.
+  pi.registerCommand("workermodel", {
+    description: "Pick the orchestra worker model profile (or /workermodel <name>)",
+    getArgumentCompletions: async (prefix) => {
+      const data = await profileList(process.cwd());
+      if (!data || !Array.isArray(data.profiles)) return null;
+      const items = data.profiles.map((p) => ({ value: p.name, label: `${p.name} \u2014 ${p.model}` }));
+      const hits = items.filter((i) => i.value.startsWith(String(prefix || "")));
+      return hits.length ? hits : null;
+    },
+    handler: async (args, ctx) => {
+      const cwd = process.cwd();
+      const want = String(args || "").trim();
+      const data = await profileList(cwd);
+      if (!data || !Array.isArray(data.profiles) || !data.profiles.length)
+        return ctx.ui.notify("no worker model profiles found (orchestra-worker profile list)", "error");
+
+      if (want) {
+        const hit = data.profiles.find((p) => p.name === want);
+        if (!hit)
+          return ctx.ui.notify(
+            `no profile '${want}' — have: ${data.profiles.map((p) => p.name).join(", ")}`,
+            "error",
+          );
+        return ctx.ui.notify(await profileSwitch(cwd, want), "info");
+      }
+
+      const line = (p) =>
+        `${p.current ? "●" : " "} ${String(p.name).padEnd(12)} ${p.model}${p.allowed ? "" : "  (not in ORCHESTRA_ALLOWED_MODELS)"}`;
+      if (!ctx.hasUI) {
+        // Print mode / another host: the list is still useful, the picker is not.
+        for (const p of data.profiles) ctx.ui.notify(line(p), "info");
+        return;
+      }
+      const labels = data.profiles.map(line);
+      const picked = await ctx.ui.select(
+        `Worker model — current: ${data.current || "none"} (${data.profiles.length} profiles)`,
+        labels,
+      );
+      if (!picked) return;
+      const chosen = data.profiles[labels.indexOf(picked)];
+      if (!chosen) return;
+      if (chosen.current) return ctx.ui.notify(`${chosen.name} is already the worker model`, "info");
+      const out = await profileSwitch(cwd, chosen.name);
+      ctx.ui.notify(`${out}\n(runs already started keep the model they started with)`, "info");
     },
   });
 

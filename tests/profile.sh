@@ -160,6 +160,33 @@ if grep -qxF 'ORCHESTRA_MODEL_PROFILE=${ORCHESTRA_MODEL_PROFILE:-b}' "$target"; 
 else bad "the symlink target was not edited"; fi
 [ -L "$CFG" ] && ok "the config is still a symlink" || bad "the symlink was replaced by a file"
 
+# 13. profile list: every case label, the model each produces, the default marked, and an out-of-allowlist profile
+# flagged instead of hidden. A listing never runs the key command.
+fixture
+OUT=$(run profile list 2>&1); RC=$?
+rc_is 0 "profile list exits 0"
+has "list shows a" "fake/worker-a"
+has "list shows b" "fake/worker-b"
+if grep -qE '^\*[[:space:]]+a[[:space:]]' <<<"$OUT"; then ok "list marks the default"; else bad "list does not mark the default"; fi
+if grep -qE '^\*[[:space:]]+b[[:space:]]' <<<"$OUT"; then bad "list marks b as the default"; else ok "list does not mark b as the default"; fi
+has "an out-of-allowlist profile is flagged" "(not in ORCHESTRA_ALLOWED_MODELS)"
+OUT=$(run profile list --json 2>&1); RC=$?
+rc_is 0 "profile list --json exits 0"
+if printf '%s' "$OUT" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+names = {p["name"]: p for p in d["profiles"]}
+assert d["current"] == "a", d["current"]
+assert names["a"]["allowed"] is True and names["a"]["current"] is True, names["a"]
+assert names["b"]["current"] is False, names["b"]
+assert names["bad"]["allowed"] is False, names["bad"]
+'; then ok "the JSON lists every profile with current and allowed"; else bad "the JSON is wrong"; fi
+SECRET="sk-list-leak-$RANDOM$RANDOM"
+OUT=$(cd "$TMP" && env FAKE_SECRET="$SECRET" "$W" profile list 2>&1); RC=$?
+if ! grep -qF "$SECRET" <<<"$OUT"; then ok "profile list never fetches or prints the key"; else bad "profile list printed the key"; fi
+OUT=$(run profile list extra 2>&1); RC=$?
+rc_is 2 "profile list with an extra argument exits 2"
+
 # The command is discoverable.
 OUT=$("$W" --help 2>&1); RC=$?
 rc_is 0 "--help exits 0"
