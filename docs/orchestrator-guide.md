@@ -81,6 +81,17 @@ quietly still going. For a live run it also shows tool calls, cost so far and wh
 every two seconds with each worker's last actions, for a person to keep open in a terminal. `--json` feeds editor
 widgets ([examples/pi/workers.ts](../examples/pi/workers.ts)).
 
+## A lane per run
+On a host with one GPU serving several models, a profile may name its lane: `ORCHESTRA_LANE=coder` in the profile, or
+`--lane gemma` for one run. `run` and `scout` resolve it on the workstation before anything is created — the worker
+sandbox has no kubectl, no kubeconfig and no `~/.config/bakuran` — by running `ORCHESTRA_LANE_CMD <lane>`, which must
+block until the alias answers. A lane that never comes up stops the run with the lane's own message and no worktree.
+
+Never evict a lane that serves someone else's production. Lanes in `ORCHESTRA_LANE_PROTECTED` (default `gemma`) are
+refused with one line saying whose production it is; `--evict-lane` (or `ORCHESTRA_LANE_EVICT=1`) is the consent, and
+it applies to that one run. A lane that already holds the model is re-verified, not switched, and `--dry-run` reports
+the decision — including a blocked eviction — without touching the GPU.
+
 ## Reviewing a finished run
 Exit codes: `0` ran and reported · `3` a disallowed model answered: discard the run · `4` no valid report ·
 `124` timed out · other: the harness failed (read `.orchestra/runs/run-N.err`).

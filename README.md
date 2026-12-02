@@ -237,6 +237,7 @@ rotation) and `ops-incident`. They are installed only with `./install.sh --ops`.
 | `orchestra-worker clean` / `history` | archive and remove landed worktrees / every task's runs, tokens and cost |
 | `orchestra-worker doctor` / `guide --list` / `guide <name> --toc` | check the setup / read a guide a piece at a time |
 | `orchestra-worker profile [list | <name>]` | show the active model profile, list every profile with its model, or switch the default (model+key pair) in the user config |
+| `orchestra-worker run <id> --lane <name>` | pick the GPU lane for this run (the profile's lane otherwise); the switch happens on the workstation, never in the sandbox |
 | `orchestra-task lint` | the mechanical half of the definition of ready |
 
 Exit codes: `0` ok · `2` refused or misconfigured · `3` a disallowed model answered · `4` no valid report ·
