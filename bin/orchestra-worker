@@ -35,7 +35,8 @@
 #   orchestra-worker decide report [--json]   Jev against your calls
 #   orchestra-worker doctor                   check the setup: sandbox, harness, key, model, base, gate
 #   orchestra-worker guide [--list | <name> [--toc | --section <n|text> | --cat]]   guides, a piece at a time
-#   orchestra-worker profile [name]   show or switch the model profile (model+key pair) in the user config
+#   orchestra-worker profile [name]   show or switch the model profile (model+key pair) in the user config;
+#                                    'profile list' prints every profile with its model and marks the default
 #
 # prove runs the landing gate and the task's `proof:` checks in the worktree (outside the sandbox) and records one
 # line per check, bound to a hash of the exact code. land rebases, squashes, proves that code and pushes, with
@@ -1006,7 +1007,72 @@ cmd_profile() {
     printf 'model:   %s\n' "${ORCHESTRA_MODEL:-<unset>}"
     return 0
   fi
-  [ $# -eq 1 ] || die "usage: orchestra-worker profile [name]"
+  if [ "$1" = list ]; then
+    local json=0
+    [ "${2:-}" = --json ] && json=1
+    { [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$json" = 1 ]; }; } || die "usage: orchestra-worker profile list [--json]"
+    # Candidate names are the case labels of the ORCHESTRA_MODEL_PROFILE block, in the repo config first (it
+    # overrides the user file) and then the user config; the same file order load_config sources them in.
+    local -a names=() al=()
+    local cfg n m t a x rows="" current=${ORCHESTRA_MODEL_PROFILE:-}
+    for cfg in "${repo:-/nonexistent-orchestra}/.orchestra/config.env" "$g"; do
+      [ -f "$cfg" ] || continue
+      while IFS= read -r n; do
+        case " ${names[*]-} " in *" $n "*) continue ;; esac
+        names+=("$n")
+      done < <(awk '/case "\$ORCHESTRA_MODEL_PROFILE" in/{f=1;next} f&&/^[[:space:]]*esac/{f=0} f' "$cfg" \
+                 | sed -nE 's/^[[:space:]]*([A-Za-z0-9_-]+)\).*/\1/p')
+    done
+    if [ ${#names[@]} -eq 0 ]; then
+      printf 'profile: no case labels found in %s\n' "$g"
+      return 0
+    fi
+    # Each name is resolved in a subshell that sees only the config files, so a name cannot inherit this session's
+    # ORCHESTRA_MODEL and validate falsely. Never runs ORCHESTRA_KEY_CMD, so no key is fetched for a listing.
+    for n in "${names[@]}"; do
+      IFS=$'\x1f' read -r m t a < <(
+        unset ORCHESTRA_MODEL ORCHESTRA_ALLOWED_MODELS ORCHESTRA_TIMEOUT ORCHESTRA_KEY_ENV ORCHESTRA_KEY_CMD
+        export ORCHESTRA_MODEL_PROFILE="$n"
+        for cfg in "${repo:-/nonexistent-orchestra}/.orchestra/config.env" "$g"; do
+          # shellcheck disable=SC1090  # the config paths are not known statically
+          [ -f "$cfg" ] && . "$cfg" >/dev/null 2>&1
+        done
+        printf '%s\x1f%s\x1f%s\n' "${ORCHESTRA_MODEL:-}" "${ORCHESTRA_TIMEOUT:-}" "${ORCHESTRA_ALLOWED_MODELS:-}"
+      )
+      local ok=0
+      if [ -n "$m" ]; then
+        IFS=', ' read -r -a al <<< "${a:-$m}"
+        for x in "${al[@]}"; do [ "$x" = "$m" ] && { ok=1; break; }; done
+      fi
+      rows+="$n"$'\x1f'"${m:-<unset>}"$'\x1f'"${t:-}"$'\x1f'"$ok"$'\n'
+    done
+    if [ "$json" = 1 ]; then
+      printf '%s' "$rows" | python3 -I -c '
+import json, sys
+cur = sys.argv[1]
+out = []
+for line in sys.stdin:
+    line = line.rstrip("\n")
+    if not line:
+        continue
+    name, model, timeout, allowed = line.split("\x1f")
+    out.append({"name": name, "model": model, "timeout": timeout,
+                "allowed": allowed == "1", "current": name == cur})
+print(json.dumps({"current": cur or None, "profiles": out}, indent=2))
+' "$current"
+      return 0
+    fi
+    printf '%-2s %-12s %-46s %s\n' "" "profile" "model" "timeout"
+    printf '%s' "$rows" | while IFS=$'\x1f' read -r n m t ok; do
+      [ -n "$n" ] || continue
+      local mark=" " note=""
+      [ "$n" = "$current" ] && mark="*"
+      [ "$ok" = 1 ] || note="  (not in ORCHESTRA_ALLOWED_MODELS)"
+      printf '%-2s %-12s %-46s %s%s\n' "$mark" "$n" "$m" "${t:--}" "$note"
+    done
+    return 0
+  fi
+  [ $# -eq 1 ] || die "usage: orchestra-worker profile [list [--json] | name]"
   local name=$1
   [[ $name =~ ^[A-Za-z0-9_-]+$ ]] || die "invalid profile name '$name'"
   [ -f "$g" ] || die "no user config at $g (copy config/config.example.env to start one)"
