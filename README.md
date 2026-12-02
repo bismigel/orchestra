@@ -133,7 +133,7 @@ workers.
 | The orchestrator reading a run's output | Progress lines are for people. Read only the end card (`sed -n '/^── /,$p'`), or go straight to `review` |
 | The orchestrator reading a whole diff | `review` first: blocking questions, files outside the paths, proofs, a ranked diff stat. Open the full diff when the digest says it matters |
 | Round two of a task | Feedback continues the same worker session, and providers cache its context: 98% of all worker input tokens were cache reads, and a second round cost less than the first ($0.070 vs $0.101) |
-| A looping or confused worker | `ORCHESTRA_MAX_COST` stops the run at your cap (exit 5); `ORCHESTRA_TIMEOUT` bounds the time. Give workers their own API key with a provider-side spend limit |
+| A looping or confused worker | `ORCHESTRA_MAX_COST` stops the run at your cap (exit 5); `ORCHESTRA_TIMEOUT` bounds the time. `ORCHESTRA_FALLBACK_PROFILE` retries once on another profile when a run times out or dies with no report. Give workers their own API key with a provider-side spend limit |
 | Rediscovering the same spec gap | `orchestra-worker lessons` turns what a review found into rules for the lessons file, which `refine` applies to every later spec |
 | A task too big for one run | Keep tasks to about 8 files or 400 lines; the scout's size estimate says when to split. The one $0.125 run above was a 28-file task |
 | Not knowing what you spent | `orchestra-worker history`: every task's runs, tokens and cost, cleaned-up ones included, with the project total |

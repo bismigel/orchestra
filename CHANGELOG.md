@@ -1,6 +1,13 @@
 # Changelog
 
 ## 0.8.0 (unreleased)
+- **One fallback attempt on another model.** `ORCHESTRA_FALLBACK_PROFILE=<profile>` retries a `run` or `scout` once
+  under that profile when the attempt ends in a way another model could fix: a timeout (124), no valid report (4), or
+  a harness/transport error (any other nonzero code). A budget stop (5), a model-policy stop (3), a usage error (2) and
+  Ctrl-C (130) never fall back — retrying those spends money without changing the answer. `ORCHESTRA_FALLBACK_ON`
+  picks the kinds (default `timeout,no-report,error`). The retry is a normal run in the same worktree, so both attempts
+  stay in `history`, `run.result.json` records `fallback_from`, and the end card prints
+  `fallback  from <profile> (exit <rc>)`. Empty by default: a failed run stays failed.
 - **Floorplan in planning.** `guide planning` (and the `orchestra-plan` skill) now says when to use the optional
   [Floorplan](https://github.com/haydenschmitty/floorplan) skill: in Discover, a map of the code you already have
   (parts, files, endpoints in plain words, plus a health check of the usual AI-built-app holes), and after Decide a
