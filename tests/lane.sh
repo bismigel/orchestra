@@ -99,7 +99,22 @@ OUT=$(env FAKE_LANE_LOADED=llm-gemma4 ORCHESTRA_MODEL_PROFILE=plain "$W" run l7 
 rc_is 0 "--lane on a lane-less profile dry-runs"
 has "--lane uses the model mapped to that lane" "fake/gemma"
 
-# 8. ORCHESTRA_LANE without a lane command is a config error, not a silent no-op.
+# 8. One strata Deployment serves coder, coder256 and inkling, and its config column says which. Without reading it, a
+# coder256 profile is satisfied by a 128k lane - the same trap as qwen27b/q27b-fast one column up.
+OUT=$(env FAKE_LANE_LOADED=strata FAKE_LANE_CFG="coder/256k/p1" ORCHESTRA_MODEL_PROFILE=plain "$W" run l12 --spec spec.md --lane coder256 --dry-run 2>&1); RC=$?
+rc_is 0 "strata at 256k satisfies --lane coder256"
+has "the loaded config is reported, not the lane name" "loaded: coder256"
+OUT=$(env FAKE_LANE_LOADED=strata FAKE_LANE_CFG="coder/128k/p1" ORCHESTRA_MODEL_PROFILE=plain "$W" run l13 --spec spec.md --lane coder256 --dry-run 2>&1); RC=$?
+rc_is 0 "strata at 128k still plans the coder256 switch"
+has "128k is not mistaken for 256k" "loaded: coder "
+OUT=$(env FAKE_LANE_LOADED=strata FAKE_LANE_CFG="inkling-2-mini/64k/p16" ORCHESTRA_MODEL_PROFILE=plain "$W" run l14 --spec spec.md --lane inkling --dry-run 2>&1); RC=$?
+rc_is 0 "strata running inkling is reported as inkling"
+has "inkling is read from the config column" "loaded: inkling"
+OUT=$(env FAKE_LANE_LOADED=strata FAKE_LANE_CFG="" ORCHESTRA_MODEL_PROFILE=plain "$W" run l15 --spec spec.md --lane coder --dry-run 2>&1); RC=$?
+rc_is 0 "a lane command with no config column still works"
+has "no column falls back to the plain lane name" "loaded: strata"
+
+# 9. ORCHESTRA_LANE without a lane command is a config error, not a silent no-op.
 OUT=$(env FAKE_LANE_LOADED=llm-gemma4 ORCHESTRA_MODEL_PROFILE=coder ORCHESTRA_LANE_CMD= "$W" run l8 --spec spec.md 2>&1); RC=$?
 rc_is 2 "a lane without ORCHESTRA_LANE_CMD is refused"
 has "the error says what to set" "needs ORCHESTRA_LANE_CMD"
