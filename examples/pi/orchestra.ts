@@ -6,7 +6,7 @@
 // the review digest, not the diff (ask for the diff explicitly). Progress lines go to pi's tool view as live
 // updates, for the person watching. Workers never load extensions (they start pi with --no-extensions).
 // @ts-nocheck
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Type } from "typebox";
@@ -25,13 +25,30 @@ const MEANING = {
   130: "interrupted",
 };
 
-/** Run orchestra-worker, collecting output; stderr lines are passed to onLine as they arrive. */
+/** Kill the run when the tool call is aborted. Off by default: see the abort handler below. Read at abort time, so an
+ * environment change does not need a reload to take effect. */
+const abortKills = () => /^(1|true|yes|on)$/i.test(String(process.env.ORCHESTRA_ABORT_ON_SESSION_END || ""));
+
+/** Run orchestra-worker, collecting output; stderr lines are passed to onLine as they arrive.
+ *
+ * An aborted tool call used to SIGTERM the worker and resolve with an empty result, which the model saw as
+ * "No result provided": a 12-minute run thrown away and no way to tell "interrupted" from "no report". Now the child
+ * is spawned detached and an abort leaves it running, resolving at once with what the run had done
+ * (ORCHESTRA_ABORT_ON_SESSION_END=1 restores the kill, and then the exit code comes back as usual). */
 function runOW(args, cwd, signal, onLine) {
   return new Promise((resolve) => {
-    const child = spawn(BIN, args, { cwd, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(BIN, args, { cwd, env: process.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
     let out = "";
     let err = "";
     let partial = "";
+    let aborted = false;
+    let settled = false;
+    const settle = (r) => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener("abort", abort);
+      resolve(r);
+    };
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => {
       err += d;
@@ -41,15 +58,63 @@ function runOW(args, cwd, signal, onLine) {
       partial = lines.pop();
       for (const l of lines) onLine(l);
     });
-    // SIGTERM is safe: orchestra-worker >= 0.7 stops the sandboxed worker and cleans up (exit 130).
-    const abort = () => child.kill("SIGTERM");
+    const abort = () => {
+      aborted = true;
+      if (abortKills()) {
+        // orchestra-worker >= 0.7 stops the sandboxed worker and cleans up (exit 130).
+        try {
+          child.kill("SIGTERM");
+        } catch {}
+        return; // the close handler reports the exit code
+      }
+      // Leave it running and hand back a card now: a slow run outlives a session replacement.
+      setTimeout(() => settle({ code: null, sig: null, out, err, aborted: true, detached: true, pid: child.pid }), 300);
+    };
     if (signal) signal.addEventListener("abort", abort);
-    child.on("close", (code) => {
-      if (signal) signal.removeEventListener("abort", abort);
-      resolve({ code, out, err });
-    });
-    child.on("error", (e) => resolve({ code: -1, out: "", err: "spawn failed: " + e.message }));
+    child.on("close", (code, sig) => settle({ code, signal: sig, out, err, aborted, detached: false, pid: child.pid }));
+    child.on("error", (e) =>
+      settle({ code: -1, out: "", err: "spawn failed: " + e.message, aborted: false, detached: false }),
+    );
   });
+}
+
+/** The run's state from `orchestra-worker status --json`, or null: used to name the transcript and the worktree. */
+function statusFor(task, cwd) {
+  return new Promise((resolve) => {
+    execFile(BIN, ["status", "--json"], { cwd, timeout: 5000 }, (err, stdout) => {
+      if (err) return resolve(null);
+      try {
+        const d = JSON.parse(String(stdout));
+        resolve((d.runs || []).find((r) => r.task === task) || null);
+      } catch {
+        resolve(null);
+      }
+    });
+  });
+}
+
+/** The card an interrupted or abandoned call still owes the model: what happened, where the transcript is, what next. */
+function interruptedCard(task, r, secs, st) {
+  const took = secs >= 60 ? `${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, "0")}s` : `${secs}s`;
+  const why = r.detached
+    ? `this session stopped waiting, the worker did NOT stop${r.pid ? `, pid ${r.pid}` : ""}`
+    : r.signal
+      ? `stopped by ${r.signal}${r.code != null ? `, exit ${r.code}` : ""}`
+      : `exit ${r.code}`;
+  const lines = [`── ${task} · ${r.detached ? "still running" : "interrupted"} after ${took} (${why})`];
+  if (st && st.worktree && st.run) lines.push(`   transcript ${st.worktree}/.orchestra/runs/run-${st.run}.jsonl`);
+  const last = String(r.err || "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(-3);
+  if (last.length) lines.push("   last       " + last.join("\n              "));
+  lines.push(
+    r.detached
+      ? `   next       orchestra-worker status (the run continues; then review ${task} — or orchestra_run ${task} with feedback to continue it)`
+      : `   next       orchestra-worker status (the process is gone: it shows as stale; re-run ${task} to start over)`,
+  );
+  return lines.join("\n");
 }
 
 function tail(s, n) {
@@ -237,10 +302,21 @@ export default function (pi) {
       if (p.prompt) args.push("--prompt", p.prompt);
       if (p.state) args.push("--state");
       const upd = progressUpdater(onUpdate, `scout ${p.task}…`);
-      const { code, out, err } = await runOW(args, cwd, signal, upd);
-      safeNotify(ctx, `orchestra scout ${p.task} exited ${code}`, code === 0 ? "info" : "error");
-      const text = tail(out + (code === 0 ? "" : "\n" + withoutProgress(err, `scout:${p.task}`)), 8000);
-      return textResult(`orchestra scout ${p.task}`, code, text);
+      const t0 = Date.now();
+      const r = await runOW(args, cwd, signal, upd);
+      const secs = Math.round((Date.now() - t0) / 1000);
+      const text = tail((r.out || "") + (r.code === 0 ? "" : "\n" + withoutProgress(r.err || "", `scout:${p.task}`)), 8000).trim();
+      if (r.aborted || !text) {
+        // Same rule as a run: an aborted call reports what happened instead of resolving with nothing.
+        const st = await statusFor(p.task, cwd);
+        safeNotify(ctx, `orchestra scout ${p.task}: ${r.detached ? "detached, still running" : "interrupted"}`, "warning");
+        return {
+          content: [{ type: "text", text: interruptedCard(`scout ${p.task}`, r, secs, st) }],
+          details: { exit: r.code ?? null, interrupted: !r.detached, detached: !!r.detached, pid: r.pid ?? null },
+        };
+      }
+      safeNotify(ctx, `orchestra scout ${p.task} exited ${r.code}`, r.code === 0 ? "info" : "error");
+      return textResult(`orchestra scout ${p.task}`, r.code, text);
     },
   });
 
@@ -250,7 +326,9 @@ export default function (pi) {
     label: "orchestra run",
     description:
       "Launch an orchestra worker for one task and wait for it. Returns the exit code and the run's end card " +
-      "(status, blocking questions, assumptions, cost); progress shows live in the tool view. Exit codes: 0 ok · " +
+      "(status, blocking questions, assumptions, cost); progress shows live in the tool view. If the call is " +
+      "aborted, the run is left going and the card says so (ORCHESTRA_ABORT_ON_SESSION_END=1 stops it instead). " +
+      "Exit codes: 0 ok · " +
       "3 disallowed model (discard) · 4 no valid report · 5 over budget · 124 timed out · 2 refused (stale " +
       "worktree whose spec changed, or the task is already running). Then use orchestra_review.",
     parameters: Type.Object({
@@ -271,10 +349,23 @@ export default function (pi) {
       if (p.allowStale) args.push("--allow-stale");
       if (p.worktree) args.push("--worktree", p.worktree);
       const upd = progressUpdater(onUpdate, `worker ${p.task}…`);
-      const { code, out, err } = await runOW(args, cwd, signal, upd);
-      safeNotify(ctx, `orchestra run ${p.task} exited ${code}`, code === 0 ? "info" : "error");
-      const all = (out || "") + (err || "");
-      return textResult(`orchestra run ${p.task}`, code, card(withoutProgress(all, p.task)));
+      const t0 = Date.now();
+      const r = await runOW(args, cwd, signal, upd);
+      const secs = Math.round((Date.now() - t0) / 1000);
+      const body = card(withoutProgress((r.out || "") + (r.err || ""), p.task)).trim();
+      if (r.aborted || !body) {
+        // Never an empty result: a model that cannot tell "interrupted" from "no report" re-runs a finished task or
+        // waits on a dead one. Ask the CLI what the run's state is and say it in the same card shape.
+        const st = await statusFor(p.task, cwd);
+        const text = interruptedCard(p.task, r, secs, st);
+        safeNotify(ctx, `orchestra run ${p.task}: ${r.detached ? "detached, still running" : "interrupted"}`, "warning");
+        return {
+          content: [{ type: "text", text }],
+          details: { exit: r.code ?? null, interrupted: !r.detached, detached: !!r.detached, pid: r.pid ?? null },
+        };
+      }
+      safeNotify(ctx, `orchestra run ${p.task} exited ${r.code}`, r.code === 0 ? "info" : "error");
+      return textResult(`orchestra run ${p.task}`, r.code, body);
     },
   });
 

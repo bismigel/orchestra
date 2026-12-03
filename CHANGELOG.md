@@ -1,6 +1,15 @@
 # Changelog
 
 ## 0.8.0 (unreleased)
+- **An aborted pi tool call reports instead of resolving with nothing.** `orchestra_run` and `orchestra_scout` used to
+  SIGTERM the worker on abort and resolve with an empty result, which pi showed as "No result provided": no exit code, no
+  card, and no way to tell *interrupted* from *no report* — a caller could wait an hour on a run that had been killed.
+  Now an abort leaves the run going (the child is spawned detached) and returns a card in the usual shape: `still running
+  after 0m2s (this session stopped waiting, the worker did NOT stop, pid N)`, the transcript path, the last three progress
+  lines, and what to do next; `ORCHESTRA_ABORT_ON_SESSION_END=1` restores the stop, and then the card reports
+  `interrupted (stopped by SIGTERM)`. An empty result can no longer be returned at all. The rule it rests on is in the
+  orchestra skill, so Claude Code and agy get it too: silence is not a verdict, `orchestra-worker status` is — a run that
+  is really gone shows as **stale**.
 - **`doctor --probe`.** One real 1-word turn per model in the profile — the primary and the fallback's — so a model the
   provider has renamed, removed or no longer allows for the key is caught before a run instead of on its first turn. pi
   answers with its default model when a pattern matches nothing, so the probe checks *which model answered*, not the exit

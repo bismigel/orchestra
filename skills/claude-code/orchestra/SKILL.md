@@ -25,6 +25,9 @@ specs and never commit. This page is the loop. Details load on demand, one secti
    `--allow-stale` if intended); exit 5 = over `ORCHESTRA_MAX_COST`, find out why first.
    If the worktree command would push a branch you may not push yet: `run --local-worktree`.
    `orchestra-worker status` shows what is running; `orchestra-worker board status` is the cheap read of the board.
+   **Silence is not a verdict.** If a log or a tool call ends without a card, ask `orchestra-worker status`: a run that
+   is really gone shows as **stale**, and one that is still going shows there too. In pi, an aborted `orchestra_run`
+   leaves the worker running and returns a card saying so (`ORCHESTRA_ABORT_ON_SESSION_END=1` stops it instead).
 4. **Review** every run: `orchestra-worker review <id>` (decide each **blocking** question, skim **assumed** calls,
    check files outside the paths), then `orchestra-worker diff <id>`, `orchestra-worker prove <id>` (a report is a
    claim, a proof is evidence) and your own probes on anything risky. → `guide orchestrator --section review`

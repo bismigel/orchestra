@@ -14,7 +14,21 @@ cp "$ROOT/examples/pi/orchestra.ts" "$TMP/orchestra.mjs"
 # A repository that uses orchestra, and one that does not.
 mkdir -p "$TMP/repo/.git" "$TMP/repo/.orchestra" "$TMP/repo/docs/work/tasks" "$TMP/repo/src" "$TMP/plain/.git"
 : > "$TMP/repo/.orchestra/config.env"
-export EXT="$TMP/orchestra.mjs" REPO="$TMP/repo" PLAIN="$TMP/plain"
+# A stub worker: status answers empty, run prints a card line and then ignores SIGTERM for 30 s.
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/orchestra-worker" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+  status) printf '{"runs":[],"running":0}\n'; exit 0 ;;
+  run) echo "── ${2:-T?} · run 1 exit 0 (stub)" >&2
+       # exit: replace the shell so SIGTERM ends the process (the kill path); ignore: survive it (the detach path)
+       if [ "${STUB_ON_TERM:-ignore}" = exit ]; then exec sleep 30; fi
+       trap '' TERM; sleep 30 ;;
+  *) exit 0 ;;
+esac
+STUB
+chmod +x "$TMP/bin/orchestra-worker"
+export EXT="$TMP/orchestra.mjs" REPO="$TMP/repo" PLAIN="$TMP/plain" PATH="$TMP/bin:$PATH"
 out=$(cd "$TMP" && node --input-type=module - <<'JS' 2>&1
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
@@ -30,12 +44,16 @@ const eq = (a, b, what) => assert.deepEqual(a, b, `${what}: got ${JSON.stringify
 function load(env) {
   const saved = process.env.ORCHESTRA_DIRECT_EDIT_WARN;
   if (env == null) delete process.env.ORCHESTRA_DIRECT_EDIT_WARN; else process.env.ORCHESTRA_DIRECT_EDIT_WARN = env;
-  const handlers = {}; const tools = [];
-  m.default({ on: (ev, fn) => { handlers[ev] = fn; }, registerTool: (d) => tools.push(d.name), registerCommand: () => {} });
+  const handlers = {}; const tools = []; const defs = {};
+  m.default({
+    on: (ev, fn) => { handlers[ev] = fn; },
+    registerTool: (d) => { tools.push(d.name); defs[d.name] = d; },
+    registerCommand: () => {},
+  });
   if (saved == null) delete process.env.ORCHESTRA_DIRECT_EDIT_WARN; else process.env.ORCHESTRA_DIRECT_EDIT_WARN = saved;
   const call = (toolName, input, cwd = REPO, isError = false) =>
     handlers.tool_result({ toolName, input, isError, content: [{ type: "text", text: "done" }] }, { cwd });
-  return { handlers, tools, call };
+  return { handlers, tools, defs, call };
 }
 const noted = (r) => !!r && r.content.some((c) => /\[orchestra\]/.test(c.text));
 
@@ -86,6 +104,37 @@ await t("ORCHESTRA_DIRECT_EDIT_WARN=0 turns it off; repositories without orchest
 await t("the orchestra tools are still registered", () => {
   const x = load();
   eq(["orchestra_scout", "orchestra_run", "orchestra_review", "orchestra_prove", "orchestra_land"].every((n) => x.tools.includes(n)), true, "tools");
+});
+
+// An aborted orchestra_run must never answer with nothing: the model cannot tell "interrupted" from "no report", so it
+// either waits on a dead run or re-runs finished work.
+const textOf = (r) => r.content.map((c) => c.text).join("\n");
+await t("an aborted orchestra_run returns a card and leaves the worker running by default", async () => {
+  const x = load();
+  const ac = new AbortController();
+  const p = x.defs.orchestra_run.execute("t", { task: "T1", cwd: REPO }, ac.signal, undefined, { cwd: REPO });
+  setTimeout(() => ac.abort(), 400);
+  const r = await p;
+  const text = textOf(r);
+  eq(text.length > 0, true, "not empty");
+  eq(/still running/.test(text), true, "says the worker is still running");
+  eq(/status/.test(text), true, "says how to poll it");
+  eq(r.details.detached, true, "details mark it detached");
+});
+await t("ORCHESTRA_ABORT_ON_SESSION_END=1 stops it and reports the interruption", async () => {
+  process.env.ORCHESTRA_ABORT_ON_SESSION_END = "1";
+  process.env.STUB_ON_TERM = "exit";
+  const x = load();
+  const ac = new AbortController();
+  const p = x.defs.orchestra_run.execute("t", { task: "T2", cwd: REPO }, ac.signal, undefined, { cwd: REPO });
+  setTimeout(() => ac.abort(), 400);
+  const r = await p;
+  const text = textOf(r);
+  eq(/interrupted/.test(text), true, "says interrupted");
+  eq(/stopped by SIGTERM|exit 143|exit 130/.test(text), true, "names how it stopped");
+  eq(text.includes("(no output)"), false, "no empty result");
+  delete process.env.ORCHESTRA_ABORT_ON_SESSION_END;
+  delete process.env.STUB_ON_TERM;
 });
 console.log(`pi-extension: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
