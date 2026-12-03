@@ -71,7 +71,10 @@ spec is what you want. A worktree with no work yet is simply rebased.
 
 **Budget.** `ORCHESTRA_MAX_COST=0.50` (dollars per run) stops a run whose responses add up to more: exit 5, and the
 card says `OVER BUDGET`. It is the guard against a looping worker; the timeout only bounds time. Stopping
-`orchestra-worker` itself (Ctrl-C, or your agent stopping the background command) stops the worker too (exit 130).
+`orchestra-worker` itself (Ctrl-C, or your agent stopping the background command) stops the worker too (exit 130) —
+with one exception: pi's `orchestra_run` tool treats an aborted call as "this session stopped waiting", leaves the run
+going and returns a card that says so, so a session replacement does not throw away ten minutes of work. Set
+`ORCHESTRA_ABORT_ON_SESSION_END=1` to have the abort stop the worker as well.
 
 ## Is it still running?
 `orchestra-worker status` answers that, and nothing else should be used to guess: it reads a per-run state file and
