@@ -1,11 +1,12 @@
 # shellcheck shell=bash
 # Test lane command: pretends to be ~/.local/bin/lane. No kubectl, no network.
 #   FAKE_LANE_LOADED  the deployment with a ready replica (default llm-gemma4); "none" for nothing loaded
+#   FAKE_LANE_CFG     the live-config column for that deployment (default empty: an older lane command)
 #   FAKE_LANE_RC      exit code of a switch (default 0); non-zero simulates a lane that never comes up
 #   FAKE_LANE_CALLS   file that records each switch (`<lane>`), so a test can assert one did or did not happen
 case "${1:-status}" in
   status|"")
-    if [ "${FAKE_LANE_LOADED:-llm-gemma4}" != none ]; then printf '%s 1\n' "${FAKE_LANE_LOADED:-llm-gemma4}"; fi
+    if [ "${FAKE_LANE_LOADED:-llm-gemma4}" != none ]; then printf '%s 1 %s\n' "${FAKE_LANE_LOADED:-llm-gemma4}" "${FAKE_LANE_CFG:-}"; fi
     echo "gateway: up"
     exit 0 ;;
 esac
