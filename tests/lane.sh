@@ -104,5 +104,19 @@ OUT=$(env FAKE_LANE_LOADED=llm-gemma4 ORCHESTRA_MODEL_PROFILE=coder ORCHESTRA_LA
 rc_is 2 "a lane without ORCHESTRA_LANE_CMD is refused"
 has "the error says what to set" "needs ORCHESTRA_LANE_CMD"
 
+# 9. One Deployment, two configs. llm-qwen38-27b serves 131072/q4_0 as qwen27b and 65536/q8_0 as q27b-fast; the
+# lane command's config column is the only way to tell them apart, and a run must not believe the wrong one.
+OUT=$(env FAKE_LANE_LOADED=llm-qwen38-27b FAKE_LANE_CFG=131072/q4_0+draft ORCHESTRA_MODEL_PROFILE=plain "$W" run l9 --spec spec.md --lane qwen27b --dry-run 2>&1); RC=$?
+rc_is 0 "the 27B lane at 131072 dry-runs"
+has "the 131072 config is seen as qwen27b" "loaded: qwen27b"
+
+OUT=$(env FAKE_LANE_LOADED=llm-qwen38-27b FAKE_LANE_CFG=65536/q8_0+draft ORCHESTRA_MODEL_PROFILE=plain "$W" run l10 --spec spec.md --lane q27b-fast --dry-run 2>&1); RC=$?
+rc_is 0 "the 27B lane at 65536 dry-runs"
+has "the 65536 config is seen as q27b-fast" "loaded: q27b-fast"
+
+OUT=$(env FAKE_LANE_LOADED=llm-qwen38-27b FAKE_LANE_CFG=65536/q8_0+draft ORCHESTRA_MODEL_PROFILE=plain ORCHESTRA_LANE_MODELS="q27b-fast=fake/coder-lane" "$W" run l11 --spec spec.md --lane q27b-fast --dry-run 2>&1); RC=$?
+rc_is 0 "a lane mapped in ORCHESTRA_LANE_MODELS dry-runs"
+has "the mapped model replaces the profile's model" "fake/coder-lane"
+
 printf 'lane: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

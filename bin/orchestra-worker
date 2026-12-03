@@ -706,16 +706,25 @@ apply_lane_override() {
   done
 }
 
-# lane_loaded: the lanes with a ready replica right now, from ORCHESTRA_LANE_CMD status. "llm-gemma4  1" is the
-# gemma lane; strata and the other llm-* deployments are the rest. A line without a ready replica is not loaded.
+# lane_loaded: the lanes with a ready replica right now, from ORCHESTRA_LANE_CMD status. "llm-gemma4  1  131072/q8_0"
+# is the gemma lane; strata and the other llm-* deployments are the rest. A line without a ready replica is not loaded.
+#
+# The third column is the live config, and one Deployment serves two of them: llm-qwen38-27b is qwen27b at 131072 with
+# a q4 KV cache, or q27b-fast at 65536 with q8 (the precision-preserving alternative). Without that column there is no
+# way to tell them apart, so a --lane q27b-fast run would report the lane loaded while it served 131k, or the reverse.
+# A lane command that does not print the column is treated as serving the default config.
 lane_loaded() {
   local out; out=$($ORCHESTRA_LANE_CMD status 2>/dev/null) || return 0
-  local dep ready
-  while read -r dep ready; do
+  local dep ready cfg
+  while read -r dep ready cfg; do
     [ "$ready" = 1 ] || continue
     case "$dep" in
       llm-gemma4) printf 'gemma\n' ;;
-      llm-qwen38-27b) printf 'qwen27b\n' ;;
+      llm-qwen38-27b)
+        case "$cfg" in
+          *65536*) printf 'q27b-fast\n' ;;
+          *)       printf 'qwen27b\n' ;;
+        esac ;;
       llm-gptoss) printf 'gptoss\n' ;;
       strata) printf 'strata\n' ;;   # coder or inkling: both are evictable by default
     esac
