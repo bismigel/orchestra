@@ -114,7 +114,17 @@ OUT=$(env FAKE_LANE_LOADED=strata FAKE_LANE_CFG="" ORCHESTRA_MODEL_PROFILE=plain
 rc_is 0 "a lane command with no config column still works"
 has "no column falls back to the plain lane name" "loaded: strata"
 
-# 9. ORCHESTRA_LANE without a lane command is a config error, not a silent no-op.
+# 9. The Qwen4 lane: llm-qwen4 at 32768/q8_0 is qwen4, and gemma at 131072/q8_0 is not (the columns are unique
+# today; a case here means a copy-paste of the gemma line cannot pass as the new lane).
+OUT=$(env FAKE_LANE_LOADED=llm-qwen4 FAKE_LANE_CFG="32768/q8_0" ORCHESTRA_MODEL_PROFILE=plain "$W" run l16 --spec spec.md --lane qwen4 --dry-run 2>&1); RC=$?
+rc_is 0 "llm-qwen4 at 32768/q8_0 satisfies --lane qwen4"
+has "the loaded lane is reported as qwen4" "loaded: qwen4"
+OUT=$(env FAKE_LANE_LOADED=llm-gemma4 FAKE_LANE_CFG="131072/q8_0" ORCHESTRA_MODEL_PROFILE=plain "$W" run l17 --spec spec.md --lane qwen4 --dry-run 2>&1); RC=$?
+rc_is 2 "a gemma lane does not satisfy --lane qwen4 - it refuses the eviction instead"
+has "the refusal names gemma as the loaded production lane" "lane qwen4 would evict gemma"
+hasnt "nothing claims qwen4 is loaded" "loaded: qwen4"
+
+# 10. ORCHESTRA_LANE without a lane command is a config error, not a silent no-op.
 OUT=$(env FAKE_LANE_LOADED=llm-gemma4 ORCHESTRA_MODEL_PROFILE=coder ORCHESTRA_LANE_CMD= "$W" run l8 --spec spec.md 2>&1); RC=$?
 rc_is 2 "a lane without ORCHESTRA_LANE_CMD is refused"
 has "the error says what to set" "needs ORCHESTRA_LANE_CMD"
