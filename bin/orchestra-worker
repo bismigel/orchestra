@@ -726,6 +726,10 @@ lane_loaded() {
           *)       printf 'qwen27b\n' ;;
         esac ;;
       llm-gptoss) printf 'gptoss\n' ;;
+      # Qwen4-35B-A3B (3B active of 35B), 32768 ctx, q8_0 KV: one config today, so the column is not needed yet. If a
+      # second config lands on this Deployment, the column becomes the discriminator exactly as 131072 vs 65536 is for
+      # llm-qwen38-27b.
+      llm-qwen4) printf 'qwen4\n' ;;
       # strata serves coder, coder256 and inkling from one Deployment, and its config column says which (e.g.
       # "coder/256k/p1", "inkling-2-mini/64k/p16"). Without reading it, a coder256 profile is satisfied by the 128k
       # config - the same trap as qwen27b/q27b-fast one column up.
