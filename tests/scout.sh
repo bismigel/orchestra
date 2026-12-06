@@ -51,6 +51,18 @@ grep -q 'Drift' "$TMP/repo-worktrees/.scout/P3/state.md" && ok "state.md has the
 grep -q '^state snapshot: ' <<<"$out" && ok "the run names the state snapshot" || bad "no state snapshot line: $out"
 grep -q 'drift' <<<"$out" && grep -q 'live replicas 2, git replicas 1' <<<"$out" \
   && ok "the scout view shows drift" || bad "the scout view lacks drift: $out"
+# The card names the model that answered, not the profile, and a retry names the attempt it replaced.
+grep -qx 'scout P3 · fake/worker-1 · 1 responses · $0.0010' <<<"$out" \
+  && ok "the scout card names the model that answered" || bad "the scout card lacks the model: $out"
+
+# A scout that fell back says so on its own card: same model field, same fallback line as a run card.
+out=$(cd "$TMP/repo" && ORCHESTRA_FALLBACK_FROM=primary ORCHESTRA_FALLBACK_EXIT=4 "${SANDBOX_ARGS[@]}" \
+      "$W" scout P6 --prompt "One more widget" 2>&1); rc=$?
+[ "$rc" = 0 ] && ok "a scout with ORCHESTRA_FALLBACK_FROM set exits 0" || bad "fallback scout exit $rc: $out"
+grep -qx '   fallback  from primary (exit 4)' <<<"$out" \
+  && ok "the scout card names the attempt it replaced" || bad "the fallback scout card lacks the fallback line: $out"
+grep -qx 'scout P6 · fake/worker-1 · 1 responses · $0.0010' <<<"$out" \
+  && ok "the fallback scout card still names the model that answered" || bad "the fallback scout card lacks the model: $out"
 
 # A failing state command warns and continues, and the snapshot says the live state is incomplete.
 out=$(cd "$TMP/repo" && ORCHESTRA_STATE_CMD='printf "partial\n"; exit 7' SCOUT_STATE=1 "${SANDBOX_ARGS[@]}" \

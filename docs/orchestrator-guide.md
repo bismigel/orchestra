@@ -59,8 +59,11 @@ Run it as a background command if your agent supports that, so you are notified 
 going at most: your review is the bottleneck. Each run is capped by `ORCHESTRA_TIMEOUT`.
 
 A run prints one line per tool call while it works (`T41 03:12 #14 edit internal/web/layout.templ`), a `quiet for`
-line when nothing happened for a minute, and a card when it ends: exit meaning, time, cost, blocking questions
-first. You do not need to read that output while it runs; the person watching does. When it ends, read only the card
+line when nothing happened for a minute, and a card when it ends: exit meaning, time, the **model that answered**, cost,
+blocking questions first. The model is what replied, not the profile you asked for, so a run that fell back to another
+model says so on the card: the model field changes and a `fallback  from <profile> (exit N)` line names the attempt it
+replaced. The scout card carries the same two fields. You do not need to read that output while it runs; the person
+watching does. When it ends, read only the card
 (`sed -n '/^── /,$p' <output>`), or go straight to `review`: the progress lines would cost you tokens for nothing. `ORCHESTRA_PROGRESS=0` turns the
 lines off.
 

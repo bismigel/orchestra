@@ -44,10 +44,14 @@ def entry_list(value):
 
 
 def main(argv):
-    if len(argv) != 3:
-        print("usage: scout_view.py SCOUT_JSON TASK USAGE_JSON", file=sys.stderr)
+    if len(argv) not in (3, 4, 5):
+        print("usage: scout_view.py SCOUT_JSON TASK USAGE_JSON [MODEL [FALLBACK]]", file=sys.stderr)
         return 2
-    path, task, usage_path = argv
+    path, task, usage_path = argv[:3]
+    # The model that answered and the fallback line come from the caller, which owns the one place both end cards
+    # build them (card_model and card_fallback in bin/orchestra-worker), so the two cards cannot drift.
+    model = argv[3] if len(argv) > 3 else ""
+    fallback = argv[4] if len(argv) > 4 else ""
 
     try:
         with open(path, encoding="utf-8") as f:
@@ -69,7 +73,9 @@ def main(argv):
         return invalid("size is not an object")
 
     responses, cost = load_usage(usage_path)
-    print(f"scout {task} · {responses} responses · ${cost:.4f}")
+    print(f"scout {task} · {model or '?'} · {responses} responses · ${cost:.4f}")
+    if fallback:
+        print(f"   {fallback}")
 
     named = entry_list(report.get("named") or [])
     not_found = [e for e in named if e.get("found") is False]

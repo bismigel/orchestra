@@ -98,6 +98,7 @@ HERDR
   rm -f "$HERDR_LOG"
   expect_rc 0 "a failing herdr still exits 0" env -C "$repo" HERDR_ENV=1 FAKE_HERDR_FAIL=1 "$W" run T5 --prompt x
   has "the end card is still printed" '── T5 · run 1 exit 0'
+  has "the end card names the model that answered" '· fake/worker-1 · 1 responses'
 
   # 6. A run that ends non-zero notifies with the exit and the request sound.
   rm -f "$HERDR_LOG"
