@@ -143,5 +143,20 @@ OUT=$(env FAKE_LANE_LOADED=llm-qwen38-27b FAKE_LANE_CFG=65536/q8_0+draft ORCHEST
 rc_is 0 "a lane mapped in ORCHESTRA_LANE_MODELS dry-runs"
 has "the mapped model replaces the profile's model" "fake/coder-lane"
 
+# 11. A lane-less profile must not inherit a lane from the parent shell. The lane belongs to the profile, and
+# `--lane` is the explicit override: 2026-12-06 an inherited ORCHESTRA_LANE made a lane-less profile run a lane guard.
+: > "$FAKE_LANE_CALLS"
+OUT=$(env FAKE_LANE_LOADED=llm-gemma4 ORCHESTRA_LANE=coder ORCHESTRA_MODEL_PROFILE=plain "$W" run l13 --spec spec.md --dry-run 2>&1); RC=$?
+rc_is 0 "an inherited ORCHESTRA_LANE does not fail a lane-less profile"
+hasnt "the inherited lane is not used" "ensure lane coder"
+has "the drop is said out loud" "ignoring ORCHESTRA_LANE=coder"
+if [ "$(calls)" = 0 ]; then ok "a lane-less profile never calls the lane command, even with an inherited lane"; else bad "the inherited lane ran for a lane-less profile"; fi
+
+# 12. The lane line names the profile, so a lane nobody expected is explained in one word.
+: > "$FAKE_LANE_CALLS"
+OUT=$(env FAKE_LANE_LOADED=llm-gemma4 ORCHESTRA_MODEL_PROFILE=gemma "$W" run l14 --spec spec.md --dry-run 2>&1); RC=$?
+rc_is 0 "a gemma profile dry-runs (profile in the lane line)"
+has "the dry run names the profile that asked for the lane" "would ensure lane gemma is loaded (profile gemma"
+
 printf 'lane: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

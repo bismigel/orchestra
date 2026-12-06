@@ -86,6 +86,14 @@ load_config() {
   local repo=$1 f
   local -A env_set=()
   local v; for v in $(compgen -e | grep '^ORCHESTRA_' || true); do env_set[$v]=${!v}; done
+  # The lane belongs to the profile, and `--lane` is the explicit override. An ORCHESTRA_LANE inherited from the
+  # parent shell is dropped when a profile is in play: on 2026-12-06 a stale `ORCHESTRA_LANE=coder` in a pane made the
+  # lane-less qwen4xtx profile run the coder guard, the guard then called a kubectl pointed at the other cluster, and
+  # the run waited out a 300 s rollout it could never satisfy. A profile that names no lane means no lane.
+  local env_lane=${env_set[ORCHESTRA_LANE]-} profile_lane=0
+  if [ -n "${ORCHESTRA_MODEL_PROFILE:-}" ] && [ -n "$env_lane" ]; then
+    unset ORCHESTRA_LANE; unset 'env_set[ORCHESTRA_LANE]'; profile_lane=1
+  fi
   for f in "${XDG_CONFIG_HOME:-$HOME/.config}/orchestra/config.env" "$repo/.orchestra/config.env"; do
     # shellcheck disable=SC1090
     [ -f "$f" ] && . "$f"
@@ -112,6 +120,10 @@ load_config() {
   ORCHESTRA_LANE_EVICT=${ORCHESTRA_LANE_EVICT:-0}               # 1 (or --evict-lane): allow evicting a protected lane
   ORCHESTRA_LANE_MODELS=${ORCHESTRA_LANE_MODELS:-}               # <lane>=<provider/model>,... for --lane
   ORCHESTRA_LANE=${ORCHESTRA_LANE:-}                             # the lane this profile needs; set by the profile
+  # Say it out loud when an inherited lane was dropped, unless the profile happens to name the same lane.
+  if [ "$profile_lane" = 1 ] && [ "$env_lane" != "$ORCHESTRA_LANE" ]; then
+    echo "orchestra-worker: ignoring ORCHESTRA_LANE=$env_lane from the environment: profile '$ORCHESTRA_MODEL_PROFILE' decides the lane (use --lane $env_lane to force it)" >&2
+  fi
   ORCHESTRA_PROBE_TIMEOUT=${ORCHESTRA_PROBE_TIMEOUT:-45s}        # doctor --probe: a warm model answers in seconds
   ORCHESTRA_KEY_ENV=${ORCHESTRA_KEY_ENV:-}
   ORCHESTRA_KEY_CMD=${ORCHESTRA_KEY_CMD:-}
@@ -776,10 +788,13 @@ resolve_lane() {
   # Idempotent when the lane already holds what we need: the lane command verifies the alias answers and returns.
   # A dry run decides and reports, but changes nothing.
   if [ "$dry" = 1 ] || [ "${DRY_RUN:-}" = 1 ]; then
-    log "dry run: would ensure lane $want is loaded (loaded: $(echo ${loaded:-none} | tr '\n' ' ')); nothing was switched"
+    log "dry run: would ensure lane $want is loaded (profile ${ORCHESTRA_MODEL_PROFILE:-direct}, loaded: $(echo ${loaded:-none} | tr '\n' ' ')); nothing was switched"
     return 0
   fi
-  log "$what: ensuring lane $want is loaded${loaded:+ (loaded: $(echo $loaded | tr '\n' ' '))}"
+  # Name the profile, not just the lane. On 2026-12-06 the default profile was switched to one whose lane is `coder`
+  # while another pane was mid-session; the run said "ensuring lane coder is loaded" and nothing said *why*, so the
+  # report was a shell leak that the environment did not have. One word here would have ended the hunt.
+  log "$what: ensuring lane $want is loaded (profile ${ORCHESTRA_MODEL_PROFILE:-direct}${loaded:+, loaded: $(echo $loaded | tr '\n' ' ')})"
   local out rc=0
   out=$($ORCHESTRA_LANE_CMD "$want" 2>&1) || rc=$?
   if [ "$rc" != 0 ]; then
