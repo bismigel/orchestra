@@ -24,3 +24,16 @@ Refining a task (`guide planning --section refine`) applies this file.
 - 2026-11-29 T6: acceptance case 6 said "switch to a", but the fresh per-case fixture already defaulted to a, so the
   switch hit the already-default branch instead of the rewrite. Rule: every acceptance case that exercises a change
   states the fixture's starting state, and it must differ from the target state.
+- 2026-12-06 stress test of `qwen4xtx`: my burst probe (50 requests) spent the same per-key budget the concurrent
+  worker runs were being measured against, so the first post-raise result described the probe, not the lane (2 of 2 runs
+  "fell back" on a budget I had already consumed; in a clean minute both were single-attempt clean). Rule: a load probe
+  and the runs it validates go in separate rate windows, and a throughput or failure number is stated with the budget
+  already spent beside it.
+- 2026-12-06 T23: the spec's acceptance covered "the card" and the worker tested the end-of-run card; the card printed by
+  `orchestra-worker summary` took a different code path (no harness adapter sourced) and printed `?` for a real run. Caught
+  by running the card by hand, not by the suite. Rule: when a task changes a rendered output, its acceptance names every
+  command that renders it (`run`, `summary`, `review`, the scout view) and asserts the new field from each.
+- 2026-12-06 T23: the environment's global git pre-push hook breaks `tests/candidate.sh`, `tests/freshness.sh` and
+  `tests/run.sh` (fixtures push to `main`); it fails identically on pristine `origin/main`. Rule: before reading a gate
+  failure as the worker's, run the same suite on a clean `origin/main` worktree; record the environment override
+  (`GIT_CONFIG_GLOBAL=/dev/null`) in the task report so the proof is reproducible.

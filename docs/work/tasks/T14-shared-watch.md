@@ -2,7 +2,7 @@
 id: T14
 title: One shared herdr watch pane showing all running workers, not one pane per task
 status: ready
-depends: T13
+depends: T23, T13
 delegation: worker
 wave: 2
 ---

@@ -2,7 +2,7 @@
 id: T13
 title: herdr batch notifications - notify once when all workers are done, not per worker
 status: ready
-depends: none
+depends: T23
 delegation: worker
 wave: 2
 ---
