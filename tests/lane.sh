@@ -152,6 +152,16 @@ hasnt "the inherited lane is not used" "ensure lane coder"
 has "the drop is said out loud" "ignoring ORCHESTRA_LANE=coder"
 if [ "$(calls)" = 0 ]; then ok "a lane-less profile never calls the lane command, even with an inherited lane"; else bad "the inherited lane ran for a lane-less profile"; fi
 
+# 13. The profile is usually chosen BY the config (`ORCHESTRA_MODEL_PROFILE=${ORCHESTRA_MODEL_PROFILE:-plain}`), so
+# the decision has to be made after the source, not before it: at capture time the environment has a lane and no
+# profile, and only the config knows a profile is in play. Asserting the warning NAMES the config's profile proves the
+# decision used the sourced value rather than the environment's (empty) one.
+: > "$FAKE_LANE_CALLS"
+OUT=$(env FAKE_LANE_LOADED=llm-gemma4 ORCHESTRA_LANE=coder "$W" run l15 --spec spec.md --dry-run 2>&1); RC=$?
+rc_is 0 "a config-chosen profile still drops an inherited lane"
+has "the warning names the profile the config chose" "profile 'plain' decides the lane"
+if [ "$(calls)" = 0 ]; then ok "no lane guard for a lane-free profile chosen by the config"; else bad "the config-chosen lane-free profile ran the inherited lane"; fi
+
 # 12. The lane line names the profile, so a lane nobody expected is explained in one word.
 : > "$FAKE_LANE_CALLS"
 OUT=$(env FAKE_LANE_LOADED=llm-gemma4 ORCHESTRA_MODEL_PROFILE=gemma "$W" run l14 --spec spec.md --dry-run 2>&1); RC=$?
