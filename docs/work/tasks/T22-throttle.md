@@ -2,7 +2,7 @@
 id: T22
 title: A throttled run waits and retries the same model instead of switching to another one
 status: draft
-depends: T23, T13, T14
+depends: T24, T13, T14
 delegation: worker
 wave: 1
 ---
