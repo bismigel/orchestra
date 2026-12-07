@@ -29,15 +29,30 @@ const MEANING = {
  * environment change does not need a reload to take effect. */
 const abortKills = () => /^(1|true|yes|on)$/i.test(String(process.env.ORCHESTRA_ABORT_ON_SESSION_END || ""));
 
+/** The child's environment for one call: the `profile` parameter lands in the child's environment only, never in
+ * process.env, so a run cannot silently switch the model of the session's next run. Absent means absent: the ambient
+ * ORCHESTRA_MODEL_PROFILE (the config default) still decides. */
+function childEnv(profile) {
+  const p = String(profile ?? "").trim();
+  return p ? { ORCHESTRA_MODEL_PROFILE: p } : undefined;
+}
+
 /** Run orchestra-worker, collecting output; stderr lines are passed to onLine as they arrive.
+ *
+ * `envOverride` (an optional object) is merged over process.env for this child only.
  *
  * An aborted tool call used to SIGTERM the worker and resolve with an empty result, which the model saw as
  * "No result provided": a 12-minute run thrown away and no way to tell "interrupted" from "no report". Now the child
  * is spawned detached and an abort leaves it running, resolving at once with what the run had done
  * (ORCHESTRA_ABORT_ON_SESSION_END=1 restores the kill, and then the exit code comes back as usual). */
-function runOW(args, cwd, signal, onLine) {
+function runOW(args, cwd, signal, onLine, envOverride) {
   return new Promise((resolve) => {
-    const child = spawn(BIN, args, { cwd, env: process.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const child = spawn(BIN, args, {
+      cwd,
+      env: envOverride ? { ...process.env, ...envOverride } : process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
+    });
     let out = "";
     let err = "";
     let partial = "";
@@ -170,6 +185,13 @@ function progressUpdater(onUpdate, header) {
 
 const cwdParam = Type.Optional(Type.String({ description: "Repository directory (default: pi's working directory)" }));
 const wtParam = Type.Optional(Type.String({ description: "Worktree directory override" }));
+const profileParam = Type.Optional(
+  Type.String({
+    description:
+      "Model profile for THIS run only (passed to the worker as ORCHESTRA_MODEL_PROFILE). Not a switch: " +
+      "`orchestra-worker profile <name>` is the persistent one.",
+  }),
+);
 
 function textResult(title, code, body, extra) {
   const meaning = MEANING[code] ? ` (${MEANING[code]})` : "";
@@ -290,6 +312,7 @@ export default function (pi) {
       spec: Type.Optional(Type.String({ description: "Path to the draft spec markdown" })),
       prompt: Type.Optional(Type.String({ description: "Inline scout prompt instead of a spec file" })),
       state: Type.Optional(Type.Boolean({ description: "Include the scout's state.md in the result" })),
+      profile: profileParam,
       cwd: cwdParam,
     }),
     async execute(_id, p, signal, onUpdate, ctx) {
@@ -303,7 +326,7 @@ export default function (pi) {
       if (p.state) args.push("--state");
       const upd = progressUpdater(onUpdate, `scout ${p.task}…`);
       const t0 = Date.now();
-      const r = await runOW(args, cwd, signal, upd);
+      const r = await runOW(args, cwd, signal, upd, childEnv(p.profile));
       const secs = Math.round((Date.now() - t0) / 1000);
       const text = tail((r.out || "") + (r.code === 0 ? "" : "\n" + withoutProgress(r.err || "", `scout:${p.task}`)), 8000).trim();
       if (r.aborted || !text) {
@@ -337,6 +360,7 @@ export default function (pi) {
       prompt: Type.Optional(Type.String({ description: "Extra inline instructions for this run" })),
       feedback: Type.Optional(Type.String({ description: "Path to a feedback file (follow-up round)" })),
       allowStale: Type.Optional(Type.Boolean({ description: "Run even though the spec changed on the base" })),
+      profile: profileParam,
       worktree: wtParam,
       cwd: cwdParam,
     }),
@@ -350,7 +374,7 @@ export default function (pi) {
       if (p.worktree) args.push("--worktree", p.worktree);
       const upd = progressUpdater(onUpdate, `worker ${p.task}…`);
       const t0 = Date.now();
-      const r = await runOW(args, cwd, signal, upd);
+      const r = await runOW(args, cwd, signal, upd, childEnv(p.profile));
       const secs = Math.round((Date.now() - t0) / 1000);
       const body = card(withoutProgress((r.out || "") + (r.err || ""), p.task)).trim();
       if (r.aborted || !body) {
