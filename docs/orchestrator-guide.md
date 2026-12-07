@@ -49,7 +49,9 @@ herdr is optional: outside a herdr pane nothing changes, and a herdr failure nev
 
 Guides load a piece at a time: `orchestra-worker guide --list`, `guide <name> --toc`, `guide <name> --section <n>`,
 or `--cat` for the whole text (pi: the `orchestra_guide` tool). They print text, so a harness that guards paths
-outside its workspace never has to read the skill's symlink target.
+outside its workspace never has to read the skill's symlink target. The skill you installed carries the same three
+things a run needs to name — model profile, lane, fallback — in one section before its launch step; this guide is the
+long form.
 
 Before a first run, `run` compares the worktree with `ORCHESTRA_BASE`: a worktree with no work yet is rebased onto
 it automatically, while one with work is refused (exit 2) when the task's spec changed on the base, so the worker

@@ -18,6 +18,11 @@ mkdir -p "$TMP/repo/.git" "$TMP/repo/.orchestra" "$TMP/repo/docs/work/tasks" "$T
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/orchestra-worker" <<'STUB'
 #!/usr/bin/env bash
+# With STUB_ECHO_PROFILE=1 the worker only reports the profile it was started with ("" = none came from the parent).
+if [ "${STUB_ECHO_PROFILE:-0}" = 1 ]; then
+  printf '%s profile=%s\n' "${1:-}" "${ORCHESTRA_MODEL_PROFILE-}"
+  exit 0
+fi
 case "$1" in
   status) printf '{"runs":[],"running":0}\n'; exit 0 ;;
   run) echo "── ${2:-T?} · run 1 exit 0 (stub)" >&2
@@ -104,6 +109,28 @@ await t("ORCHESTRA_DIRECT_EDIT_WARN=0 turns it off; repositories without orchest
 await t("the orchestra tools are still registered", () => {
   const x = load();
   eq(["orchestra_scout", "orchestra_run", "orchestra_review", "orchestra_prove", "orchestra_land"].every((n) => x.tools.includes(n)), true, "tools");
+});
+
+// A run must be able to say which model profile it wants without switching the session's default: the profile reaches
+// the child's environment, and nothing reaches it when the parameter is absent (the ambient default still wins).
+await t("orchestra_run and orchestra_scout pass profile to the child, and nothing when it is absent", async () => {
+  process.env.STUB_ECHO_PROFILE = "1";
+  delete process.env.ORCHESTRA_MODEL_PROFILE;
+  const x = load();
+  const call = (tool, input) => x.defs[tool].execute("t", { cwd: REPO, ...input }, undefined, undefined, { cwd: REPO });
+  const line = async (tool, input) => {
+    const text = (await call(tool, input)).content.map((c) => c.text).join("\n");
+    return text.split("\n").find((l) => /profile=/.test(l)) || "(no profile line)";
+  };
+  try {
+    eq(await line("orchestra_run", { task: "T1", profile: "qwen4xtx" }), "run profile=qwen4xtx", "run passes it");
+    eq(await line("orchestra_scout", { task: "T2", prompt: "look", profile: "qwen4xtx" }), "scout profile=qwen4xtx", "scout passes it");
+    eq(await line("orchestra_run", { task: "T1" }), "run profile=", "absent: no ORCHESTRA_MODEL_PROFILE in the child");
+    eq(await line("orchestra_scout", { task: "T2", prompt: "look", profile: "  " }), "scout profile=", "blank counts as absent");
+    eq(process.env.ORCHESTRA_MODEL_PROFILE, undefined, "process.env is not mutated");
+  } finally {
+    delete process.env.STUB_ECHO_PROFILE;
+  }
 });
 
 // An aborted orchestra_run must never answer with nothing: the model cannot tell "interrupted" from "no report", so it

@@ -1,6 +1,19 @@
 # Changelog
 
 ## 0.8.0 (unreleased)
+- **The profile, the lane and the fallback reach the harnesses.** Until now all three existed only in
+  `orchestra-worker`: a pi-driven run could not name a model at all (it could only inherit `ORCHESTRA_MODEL_PROFILE`),
+  and neither `/orchestra` command showed a lane. `orchestra_run` and `orchestra_scout` take an optional `profile`
+  that is passed to the worker as `ORCHESTRA_MODEL_PROFILE` **in the child's environment only** — one run, not a
+  switching the session (that is `orchestra-worker profile <name>`), and an absent parameter still lets the ambient
+  default decide. The skill gains one section before its launch step: how a run's model is chosen, how a lane is
+  (`ORCHESTRA_LANE` on a profile, `--lane` per run, a protected lane refused without `--evict-lane` — and refusing is
+  free: no worktree, no claim), what the fallback retries (one retry on `timeout`, `no-report` or a harness error, never
+  on budget, model policy, usage or Ctrl-C) and why `doctor --probe` exists (a provider that silently answers with
+  another model: the only proof is which model answered). `/orchestra lane` is **read-only** in Claude Code and agy:
+  it reports the profile's lane and whether it is loaded, because switching a lane evicts a model and the command that
+  reads state must not be the one that evicts. `tests/pi-extension.sh` gains a stub-worker case: the profile reaches the
+  child, and nothing reaches it when the parameter is absent.
 - **Both end cards name the model that answered.** The run card and the scout card carry the model that actually
   replied (`── T5 · run 1 exit 0 · 3s · malunggay-ai/bakuran-qwen4-xtx · 6 responses · $0.0000`), read from the run's
   own events, and the scout card gains the `fallback  from <profile> (exit N)` line the run card already prints. A
