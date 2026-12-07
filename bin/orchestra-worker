@@ -86,6 +86,14 @@ load_config() {
   local repo=$1 f
   local -A env_set=()
   local v; for v in $(compgen -e | grep '^ORCHESTRA_' || true); do env_set[$v]=${!v}; done
+  # The lane belongs to the profile, and `--lane` is the explicit override. Capture the inherited lane, then clear it
+  # for the whole config load, so neither the parent shell nor a profile *default set in the config* can put a lane in
+  # front of a profile that names none. Same class of fault as 2026-12-06, not that incident: there a profile that really
+  # does name a lane (flashnext -> coder) met an inherited ORCHESTRA_LANE under a live session. The decision is made AFTER
+  # the config is sourced, because the profile is usually chosen there
+  # (`ORCHESTRA_MODEL_PROFILE=${ORCHESTRA_MODEL_PROFILE:-flashnext}` is the normal way to set one).
+  local env_lane=${env_set[ORCHESTRA_LANE]-}
+  unset ORCHESTRA_LANE; unset 'env_set[ORCHESTRA_LANE]'
   for f in "${XDG_CONFIG_HOME:-$HOME/.config}/orchestra/config.env" "$repo/.orchestra/config.env"; do
     # shellcheck disable=SC1090
     [ -f "$f" ] && . "$f"
@@ -112,6 +120,18 @@ load_config() {
   ORCHESTRA_LANE_EVICT=${ORCHESTRA_LANE_EVICT:-0}               # 1 (or --evict-lane): allow evicting a protected lane
   ORCHESTRA_LANE_MODELS=${ORCHESTRA_LANE_MODELS:-}               # <lane>=<provider/model>,... for --lane
   ORCHESTRA_LANE=${ORCHESTRA_LANE:-}                             # the lane this profile needs; set by the profile
+  # Now that built-ins, both config files and the environment have had their say: a profile in play means the profile
+  # decides, and an empty lane means a lane-free profile. With no profile, the environment beats the config, as it
+  # always has. Deciding here rather than before the source is what makes the config-default profile work.
+  local cfg_lane=${ORCHESTRA_LANE:-}
+  if [ -n "${ORCHESTRA_MODEL_PROFILE:-}" ]; then
+    ORCHESTRA_LANE=$cfg_lane
+    if [ -n "$env_lane" ] && [ "$env_lane" != "$ORCHESTRA_LANE" ]; then
+      echo "orchestra-worker: ignoring ORCHESTRA_LANE=$env_lane from the environment: profile '$ORCHESTRA_MODEL_PROFILE' decides the lane (use --lane $env_lane to force it)" >&2
+    fi
+  else
+    ORCHESTRA_LANE=${env_lane:-$cfg_lane}
+  fi
   ORCHESTRA_PROBE_TIMEOUT=${ORCHESTRA_PROBE_TIMEOUT:-45s}        # doctor --probe: a warm model answers in seconds
   ORCHESTRA_KEY_ENV=${ORCHESTRA_KEY_ENV:-}
   ORCHESTRA_KEY_CMD=${ORCHESTRA_KEY_CMD:-}
@@ -776,10 +796,13 @@ resolve_lane() {
   # Idempotent when the lane already holds what we need: the lane command verifies the alias answers and returns.
   # A dry run decides and reports, but changes nothing.
   if [ "$dry" = 1 ] || [ "${DRY_RUN:-}" = 1 ]; then
-    log "dry run: would ensure lane $want is loaded (loaded: $(echo ${loaded:-none} | tr '\n' ' ')); nothing was switched"
+    log "dry run: would ensure lane $want is loaded (profile ${ORCHESTRA_MODEL_PROFILE:-direct}, loaded: $(echo ${loaded:-none} | tr '\n' ' ')); nothing was switched"
     return 0
   fi
-  log "$what: ensuring lane $want is loaded${loaded:+ (loaded: $(echo $loaded | tr '\n' ' '))}"
+  # Name the profile, not just the lane. On 2026-12-06 the default profile was switched to one whose lane is `coder`
+  # while another pane was mid-session; the run said "ensuring lane coder is loaded" and nothing said *why*, so the
+  # report was a shell leak that the environment did not have. One word here would have ended the hunt.
+  log "$what: ensuring lane $want is loaded (profile ${ORCHESTRA_MODEL_PROFILE:-direct}${loaded:+, loaded: $(echo $loaded | tr '\n' ' ')})"
   local out rc=0
   out=$($ORCHESTRA_LANE_CMD "$want" 2>&1) || rc=$?
   if [ "$rc" != 0 ]; then
