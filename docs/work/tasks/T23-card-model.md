@@ -1,7 +1,7 @@
 ---
 id: T23
 title: The end card says which model produced the answer, and whether it was a fallback
-status: ready
+status: done
 depends: none
 delegation: worker
 wave: 1
