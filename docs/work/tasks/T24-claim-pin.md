@@ -2,7 +2,7 @@
 id: T24
 title: A run's model and lane are fixed when it claims, not when it resolves
 status: ready
-depends: none
+depends: T25
 delegation: worker
 wave: 1
 ---
