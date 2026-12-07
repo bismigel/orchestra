@@ -962,13 +962,42 @@ if r["task"] != sys.argv[2]: sys.exit(f"orchestra-worker: report is for task {r[
 PY
 }
 
+# card_model <events-file>: the model that actually answered, as the one card field both end cards print. Several
+# models joined with a space, `?` only when the run's events record no model. The profile is what the operator asked
+# for; this is what replied, so a profile change shows up on the card without a profile listing.
+# It resolves and sources the harness adapter itself when none is loaded: `summary` prints a card for a run it did not
+# make, and that path never sourced one (a card that printed `?` for a run whose events name a model is worse than
+# no field). Sourcing happens inside the command substitution, so it never leaks into the caller.
+card_model() {
+  local used="" harness_file="" name=${ORCHESTRA_HARNESS:-pi}
+  if [ -n "${1:-}" ] && [ -f "$1" ]; then
+    if ! declare -F harness_models_used >/dev/null; then
+      harness_file="${ORCHESTRA_HERE:-$(dirname "$0")}/lib/harness/$name.sh"
+      case "$name" in */*) harness_file=$(realpath -m "$name") ;; esac   # a path: custom harness
+      # shellcheck disable=SC1090
+      { [ -f "$harness_file" ] && . "$harness_file"; } 2>/dev/null || true
+    fi
+    if declare -F harness_models_used >/dev/null; then used=$(harness_models_used "$1" 2>/dev/null || true); fi
+  fi
+  printf '%s' "${used:-?}"
+}
+
+# card_fallback [<suffix>]: the fallback line both end cards print, so a retry is never silent on either one; prints
+# nothing when this attempt was not a retry. The run card passes its own suffix (", this attempt on run N").
+card_fallback() {
+  [ -n "${ORCHESTRA_FALLBACK_FROM:-}" ] || return 0
+  printf 'fallback  from %s (exit %s)%s' "$ORCHESTRA_FALLBACK_FROM" "${ORCHESTRA_FALLBACK_EXIT:-?}" "${*}"
+}
+
 # print_summary <task> <state> <run> <exit|-> [secs]: the card printed when a run ends (and by `summary`).
 # Blocking questions come first: they are what the orchestrator has to act on.
 print_summary() {
   local task=$1 state=$2 n=$3 rc=$4 secs=${5:-}
-  python3 -I - "$task" "$state" "$n" "$rc" "$secs" <<'PY' >&2
-import json, os, sys, glob
-task, state, n, rc, secs = sys.argv[1:]
+  python3 -I - "$task" "$state" "$n" "$rc" "$secs" \
+    "$(card_model "$state/runs/run-$n.jsonl")" "$(card_fallback ", this attempt on run $n")" <<'PY' >&2
+import json, sys, glob
+task, state, n, rc, secs, model, fallback = sys.argv[1:]
+model = model or "?"
 def load(p):
     try: return json.load(open(p))
     except Exception: return {}
@@ -983,7 +1012,7 @@ took = ""
 if secs:
     m, s_ = divmod(int(secs), 60); took = f" · {m}m{s_:02d}s" if m else f" · {s_}s"
 print(f"── {task} · run {n} exit {rc}{' (' + meaning + ')' if meaning else ''}{took}"
-      f" · {run.get('responses', 0)} responses · ${run.get('cost', 0):.4f} (task total: ${total:.4f})")
+      f" · {model} · {run.get('responses', 0)} responses · ${run.get('cost', 0):.4f} (task total: ${total:.4f})")
 if rep:
     blocking = rep.get("open_questions") or []
     assumed = rep.get("assumptions") or []
@@ -1001,8 +1030,8 @@ if rows is not None:
     allow = sum(1 for r in rows if len(r) > 1 and r[1] == "allow")
     denied = sorted({r[2] for r in rows if len(r) > 2 and r[1] == "deny"})
     print(f"   egress    {allow} allowed · {len(denied)} host(s) denied" + (f": {', '.join(denied[:5])}" if denied else ""))
-if os.environ.get("ORCHESTRA_FALLBACK_FROM"):
-    print(f"   fallback  from {os.environ['ORCHESTRA_FALLBACK_FROM']} (exit {os.environ.get('ORCHESTRA_FALLBACK_EXIT') or '?'}), this attempt on run {n}")
+if fallback:
+    print(f"   {fallback}")
 print(f"   next      orchestra-worker review {task}")
 PY
 }
@@ -1801,7 +1830,8 @@ print(t)' "$here/prompts/scout.md")
     cp "$state/home/state.md" "$state/state.md"
     echo "state snapshot: $state/state.md"
   fi
-  python3 -I "$here/lib/scout_view.py" "$state/scout.json" "$task" "$out.usage.json" || { herdr_notify_end "$task" 4 scout; return 4; }
+  python3 -I "$here/lib/scout_view.py" "$state/scout.json" "$task" "$out.usage.json" \
+    "$(card_model "$out.jsonl")" "$(card_fallback)" || { herdr_notify_end "$task" 4 scout; return 4; }
   echo "full scout report: $state/scout.json"
   herdr_notify_end "$task" "$rc" scout
   return "$rc"

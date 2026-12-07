@@ -69,6 +69,7 @@ main() {
     else bad "[$sb] uncommitted spec not copied into the worktree"; fi
     expect_rc 0 "[$sb] valid run (again, for the summary checks)" env FAKE_MODEL=fake/worker-1 "$W" run "ok2-$sb" --spec spec.md
     has "[$sb] cost summary" 'task total: \$0.0010'
+    has "[$sb] the card names the model that answered" " · fake/worker-1 · 1 responses"
     expect_rc 3 "[$sb] a disallowed model fails the run" env FAKE_MODEL=fake/expensive "$W" run "model-$sb" --spec spec.md
     expect_rc 4 "[$sb] missing report fails the run" env FAKE_MODEL=fake/worker-1 FAKE_REPORT=none "$W" run "norep-$sb" --spec spec.md
     expect_rc 4 "[$sb] invalid report fails the run" env FAKE_MODEL=fake/worker-1 FAKE_REPORT=invalid "$W" run "badrep-$sb" --spec spec.md
@@ -79,6 +80,16 @@ main() {
       ok "[$sb] state stays out of git status"; else bad "[$sb] .orchestra/ shows in git status"; fi
   done
   if [ "${modes%% *}" = none ]; then echo "skip bwrap run tests: bubblewrap cannot create namespaces here"; fi
+
+  # `summary` re-prints a card for a run it did not make, with no harness adapter loaded: it must still read the
+  # model out of the run's own events, and say `?` only when those events record no model.
+  expect_rc 0 "summary of a finished run" "$W" summary "ok2-none" --worktree "$(dirname "$repo")/demo-worktrees/ok2-none"
+  has "the summary card names the model that answered" '── ok2-none · run 1 exit - · fake/worker-1 · '
+  local nomodel; nomodel="$(dirname "$repo")/demo-worktrees/nomodel/.orchestra/runs"
+  mkdir -p "$nomodel"; printf '{"type":"agent_end"}\n' > "$nomodel/run-1.jsonl"
+  expect_rc 0 "summary of a run with no model in its events" "$W" summary nomodel \
+    --worktree "$(dirname "$repo")/demo-worktrees/nomodel"
+  has "the summary card prints ? when the events record no model" '── nomodel · run 1 exit - · ? · 0 responses'
 
   # Fallback: one retry on another model profile, and only for the endings another model could fix. The primary
   # attempt fails (FAKE_FAIL_CODE), the fallback attempt answers, and both attempts stay in the history.
@@ -101,6 +112,7 @@ ORCHESTRA_ALLOWED_MODELS=fake/worker-1,fake/worker-2
     "$W" run "fb-1" --spec spec.md
   has "fallback: the second attempt is run 2" "run 2 exit 0"
   has "fallback: the card names the attempt it replaced" "fallback  from primary (exit 124)"
+  has "fallback: the card names the model that answered" " · fake/worker-2 · 1 responses"
   if grep -q '"model":"worker-2"' "$fbase/fb-1/.orchestra/runs/run-2.jsonl"; then ok "fallback: the second attempt used the fallback model"
   else bad "fallback: the second attempt did not use the fallback model"; fi
   if grep -q '"model":"worker-1"' "$fbase/fb-1/.orchestra/runs/run-1.jsonl"; then ok "fallback: the first attempt used the primary model"
@@ -140,6 +152,8 @@ ORCHESTRA_ALLOWED_MODELS=fake/worker-1,fake/worker-2
     ORCHESTRA_MODEL_PROFILE=primary ORCHESTRA_FALLBACK_PROFILE=second \
     "$W" scout fb-scout --prompt "say hi"
   has "fallback: the scout retry names the attempt it replaced" "fallback from primary after exit 4"
+  has "fallback: the scout card names the model that answered" '^scout fb-scout · fake/worker-2 ·'
+  has "fallback: the scout card names the attempt it replaced" '^   fallback  from primary (exit 4)$'
   hasnt "fallback: the scout retry does not hit a live claim" "already running"
   if grep -q '"model":"worker-2"' "$(dirname "$repo")/demo-worktrees/.scout/fb-scout/runs/run-2.jsonl"; then
     ok "fallback: the scout retry used the fallback model"

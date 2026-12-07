@@ -246,7 +246,7 @@ python3 -I "$ROOT/lib/scout_view.py" "$ROOT/tests/fixtures/scout.json" S1 "$TMP/
   > "$TMP/out" 2> "$TMP/err"
 rc=$?
 if [ "$rc" = 0 ]; then ok "scout view exits 0"; else bad "scout view exits $rc"; sed 's/^/     /' "$TMP/err"; fi
-has "scout header" "scout S1 · 0 responses · \$0.0000"
+has "scout header" "scout S1 · ? · 0 responses · \$0.0000"
 has "scout named count" "named      2 checked · 1 not where the spec says"
 line_has "scout not-found mapping" "  marketing.go → internal/web/legal.go:40 (renamed)"
 has "scout broken command" "commands   1 does not run"

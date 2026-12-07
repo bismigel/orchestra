@@ -1,6 +1,13 @@
 # Changelog
 
 ## 0.8.0 (unreleased)
+- **Both end cards name the model that answered.** The run card and the scout card carry the model that actually
+  replied (`── T5 · run 1 exit 0 · 3s · malunggay-ai/bakuran-qwen4-xtx · 6 responses · $0.0000`), read from the run's
+  own events, and the scout card gains the `fallback  from <profile> (exit N)` line the run card already prints. A
+  two-concurrent-worker stress test moved four of eight runs to another model and the scout card said nothing: with
+  both models on a subscription plan the cost was `$0.0000` either way, so a silent fallback was indistinguishable
+  from a clean run. The profile is what you asked for; the card now shows what answered. The model field goes on the
+  header line (no new line per run) and both cards build the two fields from one place, so they cannot drift.
 - **An aborted pi tool call reports instead of resolving with nothing.** `orchestra_run` and `orchestra_scout` used to
   SIGTERM the worker on abort and resolve with an empty result, which pi showed as "No result provided": no exit code, no
   card, and no way to tell *interrupted* from *no report* — a caller could wait an hour on a run that had been killed.
