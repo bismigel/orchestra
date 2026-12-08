@@ -146,6 +146,7 @@ load_config() {
   ORCHESTRA_ARTIFACT_TOKEN_CMD=${ORCHESTRA_ARTIFACT_TOKEN_CMD:-}
   ORCHESTRA_CHECKS=${ORCHESTRA_CHECKS:-the test and lint commands documented in the repository}
   ORCHESTRA_RW_BINDS=${ORCHESTRA_RW_BINDS:-}
+  ORCHESTRA_CA_BUNDLE=${ORCHESTRA_CA_BUNDLE:-}                     # a CA PEM the harness must trust (an internal gateway)
   ORCHESTRA_RO_BINDS=${ORCHESTRA_RO_BINDS:-}
   ORCHESTRA_EGRESS_ALLOW=${ORCHESTRA_EGRESS_ALLOW:-}            # empty: the sandbox shares the host network
   ORCHESTRA_BASE=${ORCHESTRA_BASE:-origin/main}                 # what tasks are reviewed against and land on
@@ -860,7 +861,13 @@ build_sandbox() {
   # only) whose one way out is the egress proxy's socket, bound in below.
   local -a net=(--share-net); [ -n "${EGRESS_SOCK:-}" ] && net=()
   _sb=(bwrap --die-with-parent --new-session --unshare-all "${net[@]}"
-       --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run)
+       --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run
+       # The /run tmpfs hides the resolver on any systemd-resolved system: /etc/resolv.conf is a
+       # symlink to /run/systemd/resolve/stub-resolv.conf, so inside the jail it dangles and every
+       # name lookup fails with EAI_AGAIN. No model endpoint, no DNS, no tools - the run ended as
+       # "0 tool calls" with exit 4, which reads like a bad worker rather than a broken resolver
+       # (2026-12-09, orchestra#68). Best effort so a host without systemd-resolved is unaffected.
+       --ro-bind-try /run/systemd/resolve /run/systemd/resolve)
   local p
   for p in /usr /bin /sbin /lib /lib64 /lib32 /etc /nix /opt /run/current-system; do
     [ -e "$p" ] && _sb+=(--ro-bind "$p" "$p")
@@ -880,8 +887,20 @@ build_sandbox() {
     _sb+=(--bind "$EGRESS_SOCK" /run/orchestra-egress.sock
           --ro-bind "$ORCHESTRA_HERE/lib/egress_forward.py" /run/orchestra-egress-forward.py)
   fi
+  # A provider behind an internal CA: the harness cannot verify it with the public bundle, and the jail
+  # starts from --clearenv, so the trust anchor has to be bound in and named explicitly. Without this the
+  # local lane is unusable from a worker and the run silently falls back to a metered cloud model
+  # (measured 2026-12-09: UNABLE_TO_VERIFY_LEAF_SIGNATURE on the first attempt, exit 4, no tool calls).
+  local ca_args=()
+  if [ -n "${ORCHESTRA_CA_BUNDLE:-}" ] && [ -r "${ORCHESTRA_CA_BUNDLE/#\~/$HOME}" ]; then
+    local ca_src=${ORCHESTRA_CA_BUNDLE/#\~/$HOME}
+    ca_args=(--ro-bind "$ca_src" /run/orchestra-ca.crt
+             --setenv NODE_EXTRA_CA_CERTS /run/orchestra-ca.crt
+             --setenv SSL_CERT_FILE /run/orchestra-ca.crt)
+  fi
   _sb+=(--clearenv --setenv HOME "$home" --setenv USER worker --setenv LANG C.UTF-8 --setenv TERM dumb
         --setenv PATH "$(sandbox_path)")
+  [ ${#ca_args[@]} -gt 0 ] && _sb+=("${ca_args[@]}")
   [ -n "${EGRESS_SOCK:-}" ] && _sb+=(--setenv ORCHESTRA_EGRESS_PORT 3128)
   _sb+=(--chdir "$wt" /usr/bin/env bash -c "$INNER" "$ORCHESTRA_KEY_ENV" "${devenv:-}")
 }
