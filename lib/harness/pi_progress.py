@@ -291,6 +291,12 @@ class Follower:
                     quiet = int(now - self.last_tool)
                     self.emit(f"{self.task} {self.elapsed()} \u2026 quiet for {quiet}s")
                     self.last_beat = now
+                # The worker is our parent. When it dies - a timeout, a kill, a crash - we are reparented to init and
+                # nobody is left to kill us: on 2026-12-07 three orphans from earlier runs kept spinning for hours and
+                # took the machine's load average to 146. A reader that outlives its run is a leak, not a feature.
+                if os.getppid() == 1:
+                    self.finish()
+                    return 0
                 time.sleep(self.poll)
         self.finish()
         return 0

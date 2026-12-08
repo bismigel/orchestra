@@ -374,7 +374,9 @@ print(t)' "$tpl")
   # (rc 124) and SIGINT. The path is baked into the trap: the trap runs after this function's locals are out of
   # scope, where "$state" would be unbound (set -u) and would abort the run.
   # shellcheck disable=SC2064  # expanded now on purpose: $state is out of scope when the trap runs
-  trap "rm -f $(printf '%q' "$state/run.json"); egress_stop" EXIT
+  # The reader is a child of this shell: every exit path must take it with us, or a run leaks a process.
+  # shellcheck disable=SC2064  # expanded now on purpose, like the state path below
+  trap "rm -f $(printf '%q' "$state/run.json"); egress_stop; [ -z \"\${ORCH_FOLLOWER:-}\" ] || kill -TERM \"\${ORCH_FOLLOWER}\" 2>/dev/null" EXIT
   egress_start "$out.egress.log"
   local rc=0 t0=$SECONDS
   launch_worker "$task" "$out" "$progress" "$ORCHESTRA_TIMEOUT"; rc=$LAUNCH_RC
@@ -503,6 +505,7 @@ check_budget_setup() {
 # the budget watcher can stop it; Ctrl-C stops it too (a background job ignores SIGINT on its own).
 launch_worker() {
   local label=$1 out=$2 progress=$3 limit=$4 follower="" cap=${ORCHESTRA_MAX_COST:-0}
+  ORCH_FOLLOWER=""
   : > "$out.jsonl"; rm -f "$out.overbudget"
   set +e
   # The key reaches the sandbox through file descriptor 9 as a read-only file, never on a command line or disk.
@@ -517,11 +520,12 @@ launch_worker() {
     local -a fargs=(follow "$out.jsonl" --task "$label" --start "$(date +%s)" --max-cost "$cap" --kill "$ORCH_TPID"
                     --flag "$out.overbudget")
     [ "${ORCHESTRA_PROGRESS:-1}" != 0 ] || fargs+=(--quiet)
-    python3 -I "$progress" "${fargs[@]}" >&2 & follower=$!
+    python3 -I "$progress" "${fargs[@]}" >&2 & follower=$!; ORCH_FOLLOWER=$follower
   fi
   wait "$ORCH_TPID"; LAUNCH_RC=$?
-  trap - INT TERM; ORCH_TPID=""
-  # It may already have exited by itself (it saw the end event).
+  trap - INT TERM; ORCH_TPID=""; ORCH_FOLLOWER=""
+  # It may already have exited by itself (it saw the end event). The reader also exits on its own when this process
+  # dies (pi_progress.py checks getppid), but a reader that has to be told is cheaper than one that has to notice.
   if [ -n "$follower" ]; then kill -TERM "$follower" 2>/dev/null || true; wait "$follower" 2>/dev/null || true; fi
   set -e
   if [ -f "$out.overbudget" ]; then LAUNCH_RC=5; fi
@@ -530,6 +534,8 @@ launch_worker() {
 
 launch_interrupted() {
   if [ -n "${ORCH_TPID:-}" ]; then kill -TERM "$ORCH_TPID" 2>/dev/null || true; fi
+  # The reader is a child of this shell: a signal path that leaves it behind leaks a process per interrupted run.
+  if [ -n "${ORCH_FOLLOWER:-}" ]; then kill -TERM "$ORCH_FOLLOWER" 2>/dev/null || true; fi
   log "interrupted: the worker was stopped"
   exit 130
 }

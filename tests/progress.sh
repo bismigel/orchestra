@@ -187,6 +187,29 @@ out=$(python3 -I "$WATCH" "$scout" 2 2>/dev/null)
 if grep -q '^T42 (scout):$' <<<"$out"; then ok "watch_tail labels a scout run"
 else bad "watch_tail scout label: '$out'"; fi
 
+# 15. A reader never outlives its run. The worker kills the follower on its exit paths, but a SIGKILL, a cgroup kill
+# or a crash runs no trap - so the follower must also notice it has been orphaned and leave. This was a real leak:
+# three followers from earlier runs kept spinning for hours and took a laptop's load average to 146 (2026-12-07).
+orphan_case() {  # $1 label, $2 how the run ends: exit | kill
+  local log="$TMP/orphan-$2.jsonl" pidf="$TMP/orphan-$2.pid" wp fpid rc=1
+  : > "$log"; rm -f "$pidf"
+  bash -c 'python3 -I "$1" follow "$2" --task ORPH --start 0 --poll 0.05 >/dev/null 2>&1 & echo $! >"$3"; exec sleep 30' \
+    _ "$PROG" "$log" "$pidf" &
+  wp=$!
+  for _ in $(seq 1 50); do [ -s "$pidf" ] && break; sleep 0.1; done
+  fpid=$(cat "$pidf" 2>/dev/null || true)
+  if [ -z "$fpid" ] || ! kill -0 "$fpid" 2>/dev/null; then
+    bad "a follower was running before the run ended ($2)"; kill -9 "$wp" "$fpid" 2>/dev/null; return 0
+  fi
+  if [ "$2" = kill ]; then kill -9 "$wp" 2>/dev/null; else kill -TERM "$wp" 2>/dev/null; fi
+  for _ in $(seq 1 60); do kill -0 "$fpid" 2>/dev/null || { rc=0; break; }; sleep 0.1; done
+  if [ "$rc" = 0 ]; then ok "a follower exits when its run ends ($2)"
+  else bad "a follower outlived its run ($2): pid $fpid still alive after 6 s"; kill -9 "$fpid" 2>/dev/null; fi
+  wait "$wp" 2>/dev/null || true
+}
+orphan_case "run exits normally" exit
+orphan_case "run is SIGKILLed, so no trap runs" kill
+
 kill "$SPID" 2>/dev/null || true
 wait "$SPID" 2>/dev/null || true
 SPID=""
