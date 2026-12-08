@@ -2186,17 +2186,46 @@ land_pr() {
   local wt=$1 task=$2 base=$3
   local prb=${ORCHESTRA_PR_BRANCH:-"orchestra/{task}"}; prb=${prb//\{task\}/$task}
   [ "$prb" != "$base" ] || die "ORCHESTRA_PR_BRANCH must not be the base branch"
-  local push=${ORCHESTRA_PR_PUSH_CMD:-}
-  if [ -z "$push" ]; then
-    # Forgejo-first: push to the remote the base names (forgejo/main -> forgejo), or origin.
-    local remote=origin
+  # Push the task branch. When ORCHESTRA_PR_PUSH_CMD is unset, try the remote the base names first
+  # (forgejo/main -> forgejo) and then origin: the two can differ in where the credential lives, and
+  # a land that has already proven the tree should not die because it guessed the wrong remote.
+  #
+  # The push output is kept and shown. It used to be discarded (`>/dev/null 2>&1`) under a message
+  # that named ORCHESTRA_PR_PUSH_CMD, so every possible failure looked like the same config bug: a
+  # pre-push hook rejecting a tree that does not build, a missing credential, a protected branch. On
+  # 2026-12-09 that message sent an orchestrator hunting a push-path bug while the actual cause was a
+  # duplicate type declaration in the committed tree - the repository's own gate was working.
+  local -a labels=() attempts=()
+  if [ -n "${ORCHESTRA_PR_PUSH_CMD:-}" ]; then
+    labels+=("ORCHESTRA_PR_PUSH_CMD"); attempts+=("$ORCHESTRA_PR_PUSH_CMD")
+  else
+    local remote=origin cand
     if [[ $ORCHESTRA_BASE == */* ]]; then
-      local candidate=${ORCHESTRA_BASE%%/*}
-      git -C "$wt" remote | grep -qxF "$candidate" && remote=$candidate
+      cand=${ORCHESTRA_BASE%%/*}
+      git -C "$wt" remote | grep -qxF "$cand" && remote=$cand
     fi
-    push="git push --force-with-lease $remote HEAD:refs/heads/{branch}"
+    if [ "$remote" != origin ]; then
+      labels+=("$remote"); attempts+=("git push --force-with-lease $remote HEAD:refs/heads/{branch}")
+    fi
+    labels+=(origin); attempts+=("git push --force-with-lease origin HEAD:refs/heads/{branch}")
   fi
-  (cd "$wt" && bash -c "${push//\{branch\}/$prb}") >/dev/null 2>&1 || die "could not push $prb (ORCHESTRA_PR_PUSH_CMD)"
+  local i cmd out pushed=0 failures=""
+  for i in "${!attempts[@]}"; do
+    cmd=${attempts[$i]}
+    if out=$(cd "$wt" && bash -c "${cmd//\{branch\}/$prb}" 2>&1); then pushed=1; break; fi
+    failures+="  ${cmd//\{branch\}/$prb}"$'\n'
+    failures+="$(printf '%s\n' "$out" | tail -12 | sed 's/^/    /')"$'\n'
+    # Say it out loud when another remote will be tried: a silent remap hides that the remote the base
+    # names cannot be pushed to (a loopback port-forward with no credential, a read-only mirror), and the
+    # next reader will assume the base remote is the one that worked.
+    if [ $((i + 1)) -lt ${#attempts[@]} ]; then
+      log "push to ${labels[$i]} failed, trying ${labels[$((i + 1))]} instead: $(printf '%s' "$out" | grep -m1 .)"
+    fi
+  done
+  if [ "$pushed" = 0 ]; then
+    [ -n "$failures" ] && printf '%s' "$failures" >&2
+    die "could not push $prb - the git output is above. A pre-push hook refusing the commit means the tree did not pass the repository's gate, which is not a credential or config problem."
+  fi
   local title body; title=$(git -C "$wt" log -1 --format=%s); body=$(mktemp)
   git -C "$wt" log -1 --format=%b > "$body"
   local cmd=${ORCHESTRA_PR_CMD:-}
