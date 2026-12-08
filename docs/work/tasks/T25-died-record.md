@@ -1,63 +1,75 @@
 ---
 id: T25
-title: A run that dies leaves a record and a diagnosis, not an empty worktree
+title: A run that dies leaves a decidable state, a record and a diagnosis
 status: ready
 depends: none
 delegation: worker
 wave: 1
 ---
 ## Goal
-A run can never end with no record: when the harness dies between `launch_worker` returning and the record writer — a crash,
-an OOM kill of the process group, a `set -e` trip, a context exhausted under compaction — orchestra still writes
-`runs/run-N.result.json` and prints a card, and the card names what happened ("context exhausted before a report: 8
-compactions, 91 tool calls, 146 turns"). The worker prompt also tells a worker to write early, so the case is rarer rather
-than only visible.
+No run can be in an undecidable state. A run's condition is derivable from disk alone — `running`, `finished` or `died` — and a
+`died` run gets a `result.json` with a diagnosis the moment any command looks at it. `status` says how long ago the run last
+did anything, so "stale" stops being a guess in either direction: a live run is never called dead, and a dead run is never
+silent.
 
-## Evidence (the T200 run, easyshortlist, 2026-12-07)
-`.orchestra/runs/` held `run-1.err` and a **20.7 MB** `run-1.jsonl`, and nothing else: no `usage.json`, no `result.json`, no
-`report.json`, worktree at the claim commit. The log ends mid-stream on a `thinking_delta`, with no `message_end` and no end
-event; it contains **16 compaction events (8 compactions)**, 91 tool calls, 146 message ends, 54 turns.
-The orchestrator was told the run ended "done" and found an untouched worktree. The existing guard
-(`elif ! check_report …; then [ "$rc" = 0 ] && rc=4`) never ran: the shell exited before it. So "a run must not end 0 without
-a report" was already true, and the hole is one layer earlier — the run left no record at all.
+## Evidence (easyshortlist T200 and two misdiagnoses on 2026-12-07)
+A run died mid-stream and left `run-1.err` and a **20.7 MB** `run-1.jsonl` and nothing else: no `usage.json`, no
+`result.json`, no `report.json`; `run.json` had been removed by the EXIT trap, so `status` could only call it stale. The log
+held 8 compactions, 91 tool calls, 146 `message_end`, and ended on a `thinking_delta` — no end event.
+The same day, in the other direction: three workers were started detached, one "stalled on a stale log" was called dead while
+`pgrep` showed two alive. Both misdiagnoses come from the same missing thing: **absence of an artefact was asked to mean
+something it never did**.
 
 ## Decisions
-- **The record is written on every exit path**, not only the happy one: the post-launch section (models-used, usage,
-  report check, `result.json`, card) is wrapped so that a failure or a signal still writes `result.json` with
-  `died_before_record: true` and prints a card saying where it stopped. `run.json`'s EXIT trap already proves the shell can
-  run cleanup on every path; this extends the same guarantee to the record.
-- **The diagnosis comes from the events, not from a guess.** With no report and compaction events present →
-  `reason: "context-exhausted"`, with the counts (`compactions`, `tool_calls`, `turns`). With no report and no compaction →
-  `reason: "no-report"` as today (exit 4). A signal death keeps its number (137 killed, 124 timed out) and gets the same
-  record.
-- **Exit codes stay stable**: 4 = no valid report (now with a reason), 137/124 unchanged, and the `died_before_record` case
-  is non-zero so `land` still refuses. The card carries the reason because scripts read codes but humans read cards.
-- **One prompt line, in the shared template** (`prompts/worker.md`), not in per-repo specs: after about 25 tool calls
-  without a write, write the file you have — a wrong patch is reviewable, a compacted context is not.
-- **No new refusal and no behaviour change on the happy path**: a successful run's record is byte-identical.
+- **The heartbeat is the event log's own clock, plus a ticker when the log is quiet.** The harness writes `run-N.jsonl`
+  continuously (60 403 update events in T200), so its mtime already proves progress. Add `runs/run-N.heartbeat`, touched by
+  the progress follower (a process that is alive exactly while the worker is) every `ORCHESTRA_HEARTBEAT_SECS` (default 10),
+  because a long prefill can stream nothing for a while. The state is `max(mtime(jsonl), mtime(heartbeat))`.
+- **Three states, one function, no guessing.** A single shared `run_state <state-dir> <n>` answers `running` (pid alive),
+  `finished` (`result.json` present), `died` (pid gone, heartbeat older than `ORCHESTRA_HEARTBEAT_STALE` (default 120 s), no
+  `result.json`), or `unknown` (pid gone, heartbeat fresh — a race worth naming, not hiding). `status`, `watch`, `review`,
+  `summary` and the preflight of `run`/`scout` all use it; `status --json` carries `state`, `heartbeat_age_s`, `last_event`.
+- **The record is written when someone looks, not when the process dies.** `run.json` is removed by the EXIT trap, which is
+  exactly why a dead run left nothing: a wrapper cannot write a record if it was killed with the worker. So every reader
+  *reaps*: a `died` run without `result.json` gets one written (`died_before_record: true`, `reason`, `heartbeat_age_s`,
+  `last_event`, and the counts from the log) under an exclusive lock on `runs/run-N.reap.lock`, so concurrent readers cannot
+  double-write. Cheap, self-healing, and correct after a cgroup kill that takes the whole process tree — the case a wrapper
+  cannot survive.
+- **The diagnosis is classified, not guessed.** No report + compaction events present → `reason: "context-exhausted"` with
+  `compactions`, `tool_calls`, `turns`. No report, no compaction → `no-report`. A signal death keeps its number (137, 124).
+- **Polite exits still write the record themselves** (the existing path stays), and the reaper is the backstop, so the normal
+  case is unchanged and byte-identical.
+- **One prompt line, in the shared template** (`prompts/worker.md`): after about 25 tool calls without a write, write the file
+  you have — a wrong patch is reviewable, a compacted context is not.
+- **No new refusal**: a `died` run does not block the next run of the task (its claim is gone), it just stops being invisible.
 
 ## Owns
-- `bin/orchestra-worker`: the post-launch record section of `cmd_run` and `cmd_scout` (one shared writer), the reason
-  classification.
+- `bin/orchestra-worker`: `run_state`, the reaper, `cmd_status` (`--json` fields), `cmd_watch`, `cmd_summary`, `cmd_review`,
+  and the preflight call in `cmd_run`/`cmd_scout`.
 - `prompts/worker.md`: the write-early line.
 
 ## Touches
-- `tests/fixtures/flaky-harness.sh`: a mode that writes compaction events and then dies mid-stream (no report, no end event).
-- `tests/run.sh`: the died-before-record case — `result.json` exists with `died_before_record` and the reason, the exit is
-  non-zero, and the card names it; plus the unchanged happy-path record.
-- `tests/scout.sh`: the same guarantee for a scout (its own `run.json` and record).
-- `docs/orchestrator-guide.md`: what "died before a record" means and what to do (narrow the spec, do not re-run unchanged).
-- `README.md`: the exit-code table row.
+- `tests/fixtures/flaky-harness.sh`: a mode that writes compaction events, then dies mid-stream (no report, no end event, no
+  usage), and one that stops writing (quiet log) but stays alive.
+- `tests/status.sh`: `running`/`finished`/`died`/`unknown` from disk alone; `heartbeat_age_s` and `last_event` in `--json`;
+  a dead run is never reported as running, a live one never as died.
+- `tests/run.sh`: the died-before-record case — after one `status`, `result.json` exists with `died_before_record` and the
+  reason; the reaper is idempotent (two readers, one record); the happy path's record is unchanged.
+- `tests/scout.sh`: the same guarantee for a scout (its claim is `<base>/.scout/<task>/run.json`).
+- `docs/orchestrator-guide.md`: what the three states mean and that the reaper writes the record on read.
+- `README.md`: the exit-code/state table row.
 - `CHANGELOG.md`.
 
 ## Acceptance
+- proof: `bash tests/status.sh`
 - proof: `bash tests/run.sh`
 - proof: `bash tests/scout.sh`
 - proof: `bash tests/all.sh`
-- Manual: with the flaky fixture in the compaction mode, read the card and `result.json`: the reason line names the
-  compaction count and the tool-call count, and `status` does not report the run as merely "stale".
+- Manual: with the compaction fixture, run the worker, let it die, then `status` — the run reads `died`, the next `status`
+  is identical (no second record), and `result.json` names the compaction and tool-call counts.
 
 ## Out of scope
-- The spec lint rule that warns when a spec owns many files (a separate task).
+- The finish callback (`ORCHESTRA_ON_FINISH`, T27): it fires from the same place but is its own task.
+- The spec lint rule that warns when a spec owns many files.
 - Bounding what a worker may read, and any change to compaction itself (a harness concern).
-- Trimming `message_update` deltas from the event log (a follow-up: 60 403 of T200's events were deltas for 146 messages).
+- Trimming `message_update` deltas from the event log (a follow-up).
