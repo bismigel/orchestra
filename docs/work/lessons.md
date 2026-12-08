@@ -37,3 +37,8 @@ Refining a task (`guide planning --section refine`) applies this file.
   `tests/run.sh` (fixtures push to `main`); it fails identically on pristine `origin/main`. Rule: before reading a gate
   failure as the worker's, run the same suite on a clean `origin/main` worktree; record the environment override
   (`GIT_CONFIG_GLOBAL=/dev/null`) in the task report so the proof is reproducible.
+- 2026-12-07 T25 attempt: the worker's own `tests/all.sh` left two progress followers spinning for hours (their harness
+  never ends, and the follower only exits when told), and the load average reached 146 until they were killed. The
+  follower now exits when its parent does, and the worker kills it on every exit path. Rule: a process a run spawns is
+  the run's responsibility on every exit path - a timeout, a kill, a crash - and a test that starts a follower must
+  assert it is gone afterwards.
