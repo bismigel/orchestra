@@ -171,8 +171,21 @@ def cmd_tail(path, count):
     return 0
 
 
+def _alive(pid):
+    """True when the pid exists; PermissionError still means it exists."""
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 class Follower:
     def __init__(self, path, task, start, heartbeat, poll, max_cost=0.0, kill_pid=0, flag="", quiet=False):
+        # The process we were started under: when it is gone, so are we.
+        self.parent = os.getppid()
         self.max_cost = max_cost      # 0: no cap
         self.kill_pid = kill_pid      # the run's process, stopped when the cap is passed
         self.flag = flag              # written when the cap stopped the run, so the run can say why
@@ -291,10 +304,12 @@ class Follower:
                     quiet = int(now - self.last_tool)
                     self.emit(f"{self.task} {self.elapsed()} \u2026 quiet for {quiet}s")
                     self.last_beat = now
-                # The worker is our parent. When it dies - a timeout, a kill, a crash - we are reparented to init and
-                # nobody is left to kill us: on 2026-12-07 three orphans from earlier runs kept spinning for hours and
-                # took the machine's load average to 146. A reader that outlives its run is a leak, not a feature.
-                if os.getppid() == 1:
+                # The worker is our parent. When it dies - a timeout, a kill, a crash - nobody is left to kill us:
+                # on 2026-12-07 three orphans from earlier runs kept spinning for hours and took a laptop's load
+                # average to 146. A reader that outlives its run is a leak, not a feature.
+                # Do not test for pid 1: an orphan is reparented to the nearest subreaper when one exists (systemd
+                # --user, herdr, a container init), so the honest test is the parent we started under.
+                if os.getppid() != self.parent or not _alive(self.parent):
                     self.finish()
                     return 0
                 time.sleep(self.poll)
