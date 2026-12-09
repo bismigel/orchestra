@@ -42,3 +42,8 @@ Refining a task (`guide planning --section refine`) applies this file.
   follower now exits when its parent does, and the worker kills it on every exit path. Rule: a process a run spawns is
   the run's responsibility on every exit path - a timeout, a kill, a crash - and a test that starts a follower must
   assert it is gone afterwards.
+- 2026-12-08 T207/T208 (easyshortlist): the sandbox HOME lived inside the worktree (`<wt>/.orchestra/home`), so their
+  tree-walking size lint counted 5 314-line protobuf fixtures from the Go module cache and failed the gate with "a
+  hand-written file is over budget" - true of the tree, a lie about the repository. Rule: anything a run writes that is
+  not the repository's own artifact (caches, homes, downloads) lives outside the tree, because a gate is entitled to walk
+  the tree it is given. T28.
