@@ -73,7 +73,7 @@ main() {
     expect_rc 3 "[$sb] a disallowed model fails the run" env FAKE_MODEL=fake/expensive "$W" run "model-$sb" --spec spec.md
     # The checklist is built by the wrapper, not by the model: it must exist even though the fake harness never
     # reads the prompt, and it must end with the step that gets lost.
-    local cl="$(dirname "$repo")/demo-worktrees/ok-$sb/.orchestra/checklist.md"
+    local cl; cl="$(dirname "$repo")/demo-worktrees/ok-$sb/.orchestra/checklist.md"
     if [ -s "$cl" ] && grep -q '^- \[ \] write .orchestra/report.json' "$cl"; then
       ok "[$sb] the checklist is on disk before the harness runs, ending with the report step"
     else bad "[$sb] checklist missing or incomplete: $(cat "$cl" 2>/dev/null | tail -2)"; fi
@@ -82,7 +82,7 @@ main() {
     # already holds, so nobody has to grep a 20 MB log to find out what happened (T213).
     has "[$sb] the card says finished, not died" "finished, not died"
     has "[$sb] the card carries the compaction count" "3 compactions"
-    local res="$(dirname "$repo")/demo-worktrees/norep-$sb/.orchestra/runs/run-1.result.json"
+    local res; res="$(dirname "$repo")/demo-worktrees/norep-$sb/.orchestra/runs/run-1.result.json"
     if python3 -c '
 import json,sys
 d=json.load(open(sys.argv[1]))
@@ -109,7 +109,7 @@ assert "status" not in d, "the record must not guess a status"
   cp "$root/examples/hello/spec.md" "$repo/docs/work/tasks/T9-committed.md"
   git -C "$repo" add -A >/dev/null; git -C "$repo" -c user.email=t@t -c user.name=t commit -qm "committed spec"
   expect_rc 0 "a committed spec runs" env FAKE_MODEL=fake/worker-1 "$W" run committed --spec docs/work/tasks/T9-committed.md
-  local ccl="$(dirname "$repo")/demo-worktrees/committed/.orchestra/checklist.md"
+  local ccl; ccl="$(dirname "$repo")/demo-worktrees/committed/.orchestra/checklist.md"
   if [ -s "$ccl" ] && grep -q '^- \[ \] write .orchestra/report.json' "$ccl"; then
     ok "a committed spec gets a checklist too (the canonical path, not the copied one)"
   else bad "committed spec: no checklist at $ccl"; fi
