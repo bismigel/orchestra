@@ -25,6 +25,12 @@ something it never did**.
   continuously (60 403 update events in T200), so its mtime already proves progress. Add `runs/run-N.heartbeat`, touched by
   the progress follower (a process that is alive exactly while the worker is) every `ORCHESTRA_HEARTBEAT_SECS` (default 10),
   because a long prefill can stream nothing for a while. The state is `max(mtime(jsonl), mtime(heartbeat))`.
+- **The heartbeat is local, never a network probe.** The state is the event log's mtime plus the follower's tick and the
+  run's own pid — no HTTP check of the gateway or of a lane. A TLS/CA rotation, a gateway restart or a lane switch would
+  then read as "the run died", which is the inversion of what a death detector must do: it must be certain about the run,
+  not about the network. A lane-health signal is a separate thing, reported separately (2026-12-09: the estate CA landed
+  in the host trust store, so a gateway probe now fails loudly instead of passing quietly — which is exactly why it must
+  not be wired into the run state).
 - **Three states, one function, no guessing.** A single shared `run_state <state-dir> <n>` answers `running` (pid alive),
   `finished` (`result.json` present), `died` (pid gone, heartbeat older than `ORCHESTRA_HEARTBEAT_STALE` (default 120 s), no
   `result.json`), or `unknown` (pid gone, heartbeat fresh — a race worth naming, not hiding). `status`, `watch`, `review`,
