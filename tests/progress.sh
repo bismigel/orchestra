@@ -22,7 +22,9 @@ if [ "$rc" != 0 ]; then
 elif python3 -I - "$out" "$FIX" <<'PY'
 import json, os, sys
 d = json.loads(sys.argv[1])
-assert list(d) == ["tool_calls", "turns", "responses", "cost", "last_action", "last_activity", "files_touched"], list(d)
+assert list(d) == ["tool_calls", "turns", "responses", "cost", "last_action", "last_activity", "files_touched",
+                   "compactions", "compaction_reasons"], list(d)
+assert d["compactions"] == 0 and d["compaction_reasons"] == [], d
 assert d["tool_calls"] == 8, d["tool_calls"]
 assert d["turns"] == 2, d["turns"]
 assert d["responses"] == 3, d["responses"]
@@ -209,6 +211,40 @@ orphan_case() {  # $1 label, $2 how the run ends: exit | kill
 }
 orphan_case "run exits normally" exit
 orphan_case "run is SIGKILLed, so no trap runs" kill
+
+# 15b. Context pressure is already in the log - pi forwards every session event in --mode json - and nobody read it.
+# Two real runs on one lane: 8 compactions and nothing written; 14 compactions, every file written, no report.
+cat > "$TMP/compact.jsonl" <<'JSONL'
+{"type":"session","cwd":"/w"}
+{"type":"compaction_start","reason":"threshold"}
+{"type":"tool_execution_start","toolName":"edit","args":{"path":"lib/a.sh"}}
+{"type":"compaction_start","reason":"overflow"}
+{"type":"message_end","message":{"role":"assistant","usage":{"cost":{"total":0.001}}}}
+{"type":"agent_end"}
+JSONL
+out=$(python3 -I "$PROG" snapshot "$TMP/compact.jsonl" 2>/dev/null)
+if python3 -I - "$out" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["compactions"] == 2, d
+assert d["compaction_reasons"] == ["threshold", "overflow"], d
+assert d["tool_calls"] == 1 and d["files_touched"] == ["lib/a.sh"], d
+PY
+then ok "snapshot counts compactions and keeps their reasons (overflow is not threshold)"
+else bad "snapshot compactions: $out"; fi
+
+# The follower says it live, so the orchestrator watching the pane sees the pressure during the run, not after it.
+python3 -I "$PROG" follow "$TMP/compact.jsonl" --task T77 --start 0 --poll 0.05 --parent $$ > "$TMP/f.out" 2>&1
+if grep -q 'context compacted (1, threshold)' "$TMP/f.out" && grep -q 'context compacted (2, overflow)' "$TMP/f.out" \
+   && grep -q 'the model hit its context limit' "$TMP/f.out" && grep -q 'done: 1 tool calls, 2 compactions' "$TMP/f.out"; then
+  ok "the follower reports each compaction live, and the done line carries the count"
+else bad "follower compactions: $(cat "$TMP/f.out")"; fi
+
+# An overflow is worth interrupting for even with progress turned off; a routine threshold is not.
+python3 -I "$PROG" follow "$TMP/compact.jsonl" --task T77 --start 0 --poll 0.05 --parent $$ --quiet > "$TMP/q.out" 2>&1
+if grep -q 'overflow' "$TMP/q.out" && ! grep -q 'threshold' "$TMP/q.out"; then
+  ok "with --quiet an overflow still speaks, a routine compaction stays quiet"
+else bad "quiet compactions: $(cat "$TMP/q.out")"; fi
 
 # 16. pi_log: the event log keeps events, not every token. pi writes one message_update per streaming delta - 169 MB in
 # 13 minutes on a fast lane - and nothing downstream reads them (the card, usage, review and this reader all work from

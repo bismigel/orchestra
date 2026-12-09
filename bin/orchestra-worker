@@ -379,6 +379,15 @@ print(t)' "$tpl")
   local progress; progress=$(progress_script "$harness_file")
   check_budget_setup "$progress"
   write_run_state "$state" "$task" "$n" "$wt" "$ORCHESTRA_MODEL" "$ORCHESTRA_HARNESS" "$out.jsonl" "$progress"
+  # The run's durable state is built here, not by the model: an instruction to "write a checklist" can be compacted away
+  # before it is carried out, exactly like the instruction to write the report. Never fatal - it is an aid, and a run
+  # must not fail because its aid could not be built.
+  # "$wt/$spec" is the canonical path (context.py and jev use it too): $state/spec.md exists only when the spec was
+  # copied in, so reading that one silently skipped every task whose spec is committed in the repo.
+  if [ -n "$spec" ]; then
+    python3 -I "$here/lib/checklist.py" "$wt/$spec" "$state/checklist.md" "$spec" >&2 \
+      || log "checklist: could not build it from the spec (the run continues)"
+  fi
   herdr_watch_pane "$here" "$repo" "$task"
   # The state file outlives this process on every exit path, so it is removed on all of them: normal, timeout
   # (rc 124) and SIGINT. The path is baked into the trap: the trap runs after this function's locals are out of
@@ -399,16 +408,30 @@ print(t)' "$tpl")
   for m in $used; do model_allowed "$m" || bad="$bad $m"; done
   harness_usage "$out.jsonl" > "$out.usage.json" || echo '{}' > "$out.usage.json"
 
+  local missing=""
   if [ -n "$bad" ]; then log "MODEL POLICY: model(s) not allowed answered:$bad"; rc=3
-  elif ! check_report "$state/report.json" "$task"; then [ "$rc" = 0 ] && rc=4
+  elif ! check_report "$state/report.json" "$task"; then [ "$rc" = 0 ] && rc=4; missing=1
+  fi
+  # A run that exited without a report never crossed the death line: it is `finished, report missing`, not `died`. The
+  # artifacts tell the cases apart in one ls, so the record names which one this is and carries the facts the log already
+  # holds - never a guessed status. (T213: 68 tool calls, every file written, 14 compactions, no report.)
+  local snap="{}"
+  if [ -n "$missing" ] && [ -n "$progress" ]; then
+    snap=$(python3 -I "$progress" snapshot "$out.jsonl" 2>/dev/null) || snap="{}"
   fi
   # The outcome outlives the run (run.json does not), so `review` can say how the run ended.
   python3 -I -c 'import json,sys,time
 d = {"exit": int(sys.argv[2]), "secs": int(sys.argv[3]), "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 if sys.argv[4]:
     d["fallback_from"] = {"profile": sys.argv[4], "exit": int(sys.argv[5] or 0)}
+if sys.argv[6]:
+    try: s = json.loads(sys.argv[7])
+    except ValueError: s = {}
+    d["report_missing"] = True
+    for k in ("tool_calls", "turns", "compactions", "compaction_reasons", "last_action", "files_touched"):
+        if k in s: d[k] = s[k]
 json.dump(d, open(sys.argv[1], "w"))' \
-    "$out.result.json" "$rc" "$secs" "${ORCHESTRA_FALLBACK_FROM:-}" "${ORCHESTRA_FALLBACK_EXIT:-}"
+    "$out.result.json" "$rc" "$secs" "${ORCHESTRA_FALLBACK_FROM:-}" "${ORCHESTRA_FALLBACK_EXIT:-}" "$missing" "$snap"
   print_summary "$task" "$state" "$n" "$rc" "$secs"
   herdr_notify_end "$task" "$rc" run
   git -C "$wt" status --short | grep -v '^?? \.orchestra/' | head -15 >&2 || true
@@ -1084,6 +1107,18 @@ if rep:
           f" · {len(rep.get('out_of_scope_needed') or [])} outside scope")
     for q in blocking: print(f"   BLOCKING  {q}")
     for q in assumed: print(f"   assumed   {q}")
+else:
+    # No report: say what the log does know, and which case this is. A run that exited is not a run that died.
+    res = load(f"{state}/runs/run-{n}.result.json")
+    if res.get("report_missing"):
+        print(f"   NO REPORT the run exited without writing one - finished, not died."
+              f" {res.get('tool_calls', 0)} tool calls, {len(res.get('files_touched') or [])} file(s) touched,"
+              f" {res.get('compactions', 0)} compactions")
+        if res.get("last_action"): print(f"   last      {res['last_action']}")
+        print(f"   recover   the work is in the worktree; read .orchestra/checklist.md for what is left,"
+              f" then re-run with --feedback")
+    else:
+        print("   NO REPORT read the run's .err file")
 eg = f"{state}/runs/run-{n}.egress.log"
 try:
     rows = [l.split() for l in open(eg) if l.strip()]

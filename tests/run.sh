@@ -71,7 +71,28 @@ main() {
     has "[$sb] cost summary" 'task total: \$0.0010'
     has "[$sb] the card names the model that answered" " · fake/worker-1 · 1 responses"
     expect_rc 3 "[$sb] a disallowed model fails the run" env FAKE_MODEL=fake/expensive "$W" run "model-$sb" --spec spec.md
-    expect_rc 4 "[$sb] missing report fails the run" env FAKE_MODEL=fake/worker-1 FAKE_REPORT=none "$W" run "norep-$sb" --spec spec.md
+    # The checklist is built by the wrapper, not by the model: it must exist even though the fake harness never
+    # reads the prompt, and it must end with the step that gets lost.
+    local cl="$(dirname "$repo")/demo-worktrees/ok-$sb/.orchestra/checklist.md"
+    if [ -s "$cl" ] && grep -q '^- \[ \] write .orchestra/report.json' "$cl"; then
+      ok "[$sb] the checklist is on disk before the harness runs, ending with the report step"
+    else bad "[$sb] checklist missing or incomplete: $(cat "$cl" 2>/dev/null | tail -2)"; fi
+    expect_rc 4 "[$sb] missing report fails the run" env FAKE_MODEL=fake/worker-1 FAKE_REPORT=none FAKE_COMPACT=3 "$W" run "norep-$sb" --spec spec.md
+    # A run that exited without a report is finished, not died: the record names the case and carries the facts the log
+    # already holds, so nobody has to grep a 20 MB log to find out what happened (T213).
+    has "[$sb] the card says finished, not died" "finished, not died"
+    has "[$sb] the card carries the compaction count" "3 compactions"
+    local res="$(dirname "$repo")/demo-worktrees/norep-$sb/.orchestra/runs/run-1.result.json"
+    if python3 -c '
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["report_missing"] is True, d
+assert d["compactions"]==3, d
+assert d["compaction_reasons"]==["overflow","threshold","threshold"], d
+assert d["tool_calls"]==1 and d["files_touched"]==["lib/a.sh"], d
+assert "status" not in d, "the record must not guess a status"
+' "$res" 2>/dev/null; then ok "[$sb] result.json names report_missing with derived facts, no guessed status"
+    else bad "[$sb] report_missing facts: $(cat "$res" 2>/dev/null)"; fi
     expect_rc 4 "[$sb] invalid report fails the run" env FAKE_MODEL=fake/worker-1 FAKE_REPORT=invalid "$W" run "badrep-$sb" --spec spec.md
     expect_rc 0 "[$sb] feedback round reuses the worktree" env FAKE_MODEL=fake/worker-1 "$W" run "ok-$sb" --feedback spec.md
     has "[$sb] second run counted" "run 2 exit 0"
@@ -80,6 +101,21 @@ main() {
       ok "[$sb] state stays out of git status"; else bad "[$sb] .orchestra/ shows in git status"; fi
   done
   if [ "${modes%% *}" = none ]; then echo "skip bwrap run tests: bubblewrap cannot create namespaces here"; fi
+
+  # A spec COMMITTED in the repo is the normal case, and it is not copied to .orchestra/spec.md: the canonical path is
+  # "$wt/$spec". Reading $state/spec.md instead built no checklist for every committed spec - a real run found this, the
+  # fixture above (an uncommitted spec) could not.
+  mkdir -p "$repo/docs/work/tasks"
+  cp "$root/examples/hello/spec.md" "$repo/docs/work/tasks/T9-committed.md"
+  git -C "$repo" add -A >/dev/null; git -C "$repo" -c user.email=t@t -c user.name=t commit -qm "committed spec"
+  expect_rc 0 "a committed spec runs" env FAKE_MODEL=fake/worker-1 "$W" run committed --spec docs/work/tasks/T9-committed.md
+  local ccl="$(dirname "$repo")/demo-worktrees/committed/.orchestra/checklist.md"
+  if [ -s "$ccl" ] && grep -q '^- \[ \] write .orchestra/report.json' "$ccl"; then
+    ok "a committed spec gets a checklist too (the canonical path, not the copied one)"
+  else bad "committed spec: no checklist at $ccl"; fi
+  if grep -q 'docs/work/tasks/T9-committed.md' "$ccl" 2>/dev/null; then
+    ok "the checklist names the spec path the worker can actually read"
+  else bad "checklist names the wrong spec path: $(grep 'The spec is' "$ccl" 2>/dev/null)"; fi
 
   # `summary` re-prints a card for a run it did not make, with no harness adapter loaded: it must still read the
   # model out of the run's own events, and say `?` only when those events record no model.

@@ -20,7 +20,8 @@ import sys
 import time
 
 # Cheap substring gate before json.loads. A line without one of these cannot be an event we use.
-NEEDLES = ('"tool_execution_start"', '"turn_end"', '"message_end"', '"agent_end"', '"type":"session"')
+NEEDLES = ('"tool_execution_start"', '"turn_end"', '"message_end"', '"agent_end"', '"type":"session"',
+           '"compaction_start"')
 
 SHORT_TOOLS = ("read", "edit", "write")
 
@@ -98,6 +99,8 @@ def cmd_snapshot(path):
         return 1
     tool_calls = turns = responses = 0
     cost = 0.0
+    compactions = 0
+    compaction_reasons = []
     last_action = ""
     files_touched = []
     seen = set()
@@ -121,6 +124,9 @@ def cmd_snapshot(path):
                     files_touched.append(target)
             elif kind == "turn_end":
                 turns += 1
+            elif kind == "compaction_start":
+                compactions += 1
+                compaction_reasons.append(str(event.get("reason") or "?"))
             elif kind == "message_end":
                 message = event.get("message")
                 if isinstance(message, dict) and message.get("role") == "assistant":
@@ -141,6 +147,8 @@ def cmd_snapshot(path):
         "last_action": last_action,
         "last_activity": last_activity,
         "files_touched": files_touched,
+        "compactions": compactions,
+        "compaction_reasons": compaction_reasons,
     }))
     return 0
 
@@ -206,6 +214,7 @@ class Follower:
         self.buffer = ""
         self.cwd = ""
         self.calls = 0
+        self.compactions = 0
         self.last_tool = start
         self.last_beat = start
 
@@ -235,6 +244,16 @@ class Follower:
             now = time.time()
             self.last_tool = now
             self.last_beat = now
+        elif kind == "compaction_start":
+            # pi forwards every session event in --mode json, so context pressure is already in the log; nobody read it.
+            # `overflow` means the model hit the wall, `threshold` is the routine auto-compaction: say which, because a
+            # run that overflows repeatedly is the one that stops writing (68 tool calls, 14 compactions, no report).
+            self.compactions += 1
+            reason = str(event.get("reason") or "?")
+            self.emit(f"{self.task} {self.elapsed()} \u27f3 context compacted ({self.compactions}, {reason})"
+                      + (" - the model hit its context limit" if reason == "overflow" else ""),
+                      always=(reason == "overflow"))
+            self.last_beat = time.time()
         elif kind == "agent_end":
             self.agent_end = True
         elif kind == "message_end":
@@ -279,7 +298,8 @@ class Follower:
         if self.done:
             return
         self.done = True
-        self.emit(f"{self.task} {self.elapsed()} \u25a0 done: {self.calls} tool calls")
+        self.emit(f"{self.task} {self.elapsed()} \u25a0 done: {self.calls} tool calls"
+                  + (f", {self.compactions} compactions" if self.compactions else ""))
 
     def run(self):
         signal.signal(signal.SIGTERM, self.on_term)

@@ -6,9 +6,17 @@
 harness_argv() {
   local -n _argv=$1; local task=$2
   _argv=(bash -c '
-    task=$1 model=$2 report=$3 keyvar=$4 want=$5    # want = sha256 of the expected key; the key itself is never an argument
+    task=$1 model=$2 report=$3 keyvar=$4 want=$5 compact=$6   # want = sha256 of the expected key; never an argument
     secret=${!keyvar:-}
     printf "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"provider\":\"%s\",\"model\":\"%s\",\"usage\":{\"input\":10,\"output\":5,\"cost\":{\"total\":0.001}}}}\n" "${model%%/*}" "${model#*/}"
+    # Context pressure and a tool call: real input for the compaction count and the report-missing facts.
+    i=0; while [ "$i" -lt "${compact:-0}" ]; do
+      printf "{\"type\":\"compaction_start\",\"reason\":\"%s\"}\n" "$([ "$i" = 0 ] && echo overflow || echo threshold)"
+      i=$((i+1))
+    done
+    if [ "${compact:-0}" -gt 0 ]; then
+      printf "{\"type\":\"tool_execution_start\",\"toolName\":\"edit\",\"args\":{\"path\":\"lib/a.sh\"}}\n"
+    fi
     if [ -n "$secret" ] && [ "$(printf %s "$secret" | sha256sum | cut -d" " -f1)" = "$want" ]; then echo "fake: key-present" >&2; fi
     if [ -n "$secret" ]; then for f in /proc/[0-9]*/cmdline; do if grep -qa -- "$secret" "$f" 2>/dev/null; then echo "fake: KEY-IN-CMDLINE $f" >&2; fi; done; fi
     for t in python3 git; do command -v "$t" >/dev/null && echo "fake: tool-$t-ok" >&2; done
@@ -18,7 +26,7 @@ harness_argv() {
     esac
     # FAKE_END=1: announce the end, then linger, so the progress follower exits before the run does (a race that
     # once aborted runs under set -e).
-    if [ "$6" = 1 ]; then echo "{\"type\":\"agent_end\"}"; sleep 2; fi' fake "$task" "${FAKE_MODEL:?}" "${FAKE_REPORT:-valid}" "${ORCHESTRA_KEY_ENV:-}" "$(printf %s "${FAKE_SECRET:-}" | sha256sum | cut -d" " -f1)" "${FAKE_END:-0}")
+    if [ "$7" = 1 ]; then echo "{\"type\":\"agent_end\"}"; sleep 2; fi' fake "$task" "${FAKE_MODEL:?}" "${FAKE_REPORT:-valid}" "${ORCHESTRA_KEY_ENV:-}" "$(printf %s "${FAKE_SECRET:-}" | sha256sum | cut -d" " -f1)" "${FAKE_COMPACT:-0}" "${FAKE_END:-0}")
 }
 # Event parsing is the real pi adapter's, so these tests cover it too.
 harness_models_used() { (. "$ORCHESTRA_TEST_ROOT/lib/harness/pi.sh"; harness_models_used "$1"); }
