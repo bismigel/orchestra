@@ -12,6 +12,12 @@ shell `cat`/`sed` calls.
 check or secrets scan that walks the tree MUST prune `.orchestra` - it is excluded from git but it is still
 on disk. (The sandbox HOME, and with it any module cache, lives outside the worktree as of 0.10.)
 
+## First write: the checklist
+After those reads and before you change any code, write `.orchestra/checklist.md`: every step of the spec as a `- [ ]` line,
+in order, ending with `- [ ] write report.json`. Tick each line as you finish it. A file survives a context compaction and a
+summary does not, so **after any compaction re-read `.orchestra/checklist.md` before doing anything else** and resume at the
+first unticked line. Keep it to about ten lines: it is a memory aid, not a plan.
+
 Task context: `.orchestra/context.md` (when present) bundles the hard rules, cited decisions, lessons and scout
 findings for this task — read it with the spec; the repository's rules still override.
 

@@ -43,6 +43,12 @@ something it never did**.
   cannot survive.
 - **The diagnosis is classified, not guessed.** No report + compaction events present → `reason: "context-exhausted"` with
   `compactions`, `tool_calls`, `turns`. No report, no compaction → `no-report`. A signal death keeps its number (137, 124).
+- **"Finished without a report" is not a death, and must not be dressed as one.** A run that left `result.json` and
+  `usage.json` but no `report.json` never crossed the death line: it exited and skipped the one step nobody re-reads. It is
+  `finished` with `report_missing: true` in `status --json` and one line on the end card — not a `died` record with a
+  `reason`, which would make the reaper report a death that did not happen. The artifacts tell the three cases apart in one
+  `ls`, and the reading should say which one it is (from a real run: T213, 68 tool calls, 14 compactions, report
+  never written).
 - **Polite exits still write the record themselves** (the existing path stays), and the reaper is the backstop, so the normal
   case is unchanged and byte-identical.
 - **One prompt line, in the shared template** (`prompts/worker.md`): after about 25 tool calls without a write, write the file
