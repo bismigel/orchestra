@@ -183,9 +183,12 @@ def _alive(pid):
 
 
 class Follower:
-    def __init__(self, path, task, start, heartbeat, poll, max_cost=0.0, kill_pid=0, flag="", quiet=False):
-        # The process we were started under: when it is gone, so are we.
-        self.parent = os.getppid()
+    def __init__(self, path, task, start, heartbeat, poll, max_cost=0.0, kill_pid=0, flag="", quiet=False,
+                 parent=0):
+        # The process this reader belongs to. Explicit beats getppid(): an orphan is reparented to the nearest
+        # subreaper (systemd --user, herdr, a container init), so comparing getppid() with a value captured at
+        # startup can compare the subreaper with itself and never fire.
+        self.parent = parent or os.getppid()
         self.max_cost = max_cost      # 0: no cap
         self.kill_pid = kill_pid      # the run's process, stopped when the cap is passed
         self.flag = flag              # written when the cap stopped the run, so the run can say why
@@ -309,7 +312,7 @@ class Follower:
                 # average to 146. A reader that outlives its run is a leak, not a feature.
                 # Do not test for pid 1: an orphan is reparented to the nearest subreaper when one exists (systemd
                 # --user, herdr, a container init), so the honest test is the parent we started under.
-                if os.getppid() != self.parent or not _alive(self.parent):
+                if not _alive(self.parent):
                     self.finish()
                     return 0
                 time.sleep(self.poll)
@@ -329,6 +332,8 @@ def build_parser():
     follow.add_argument("--poll", type=float, default=0.5)
     follow.add_argument("--max-cost", type=float, default=0.0)
     follow.add_argument("--kill", type=int, default=0)
+    follow.add_argument("--parent", type=int, default=0,
+                        help="the process this reader belongs to: exit when it is gone (default: our parent)")
     follow.add_argument("--flag", default="")
     follow.add_argument("--quiet", action="store_true")
 
@@ -348,7 +353,7 @@ def main(argv=None):
     if args.command == "tail":
         return cmd_tail(args.events, args.lines)
     follower = Follower(args.events, args.task, args.start, args.heartbeat, args.poll,
-                        args.max_cost, args.kill, args.flag, args.quiet)
+                        args.max_cost, args.kill, args.flag, args.quiet, args.parent)
     return follower.run()
 
 

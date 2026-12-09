@@ -193,7 +193,7 @@ else bad "watch_tail scout label: '$out'"; fi
 orphan_case() {  # $1 label, $2 how the run ends: exit | kill
   local log="$TMP/orphan-$2.jsonl" pidf="$TMP/orphan-$2.pid" wp fpid rc=1
   : > "$log"; rm -f "$pidf"
-  bash -c 'python3 -I "$1" follow "$2" --task ORPH --start 0 --poll 0.05 >/dev/null 2>&1 & echo $! >"$3"; exec sleep 30' \
+  bash -c 'python3 -I "$1" follow "$2" --task ORPH --start 0 --poll 0.05 --parent $$ >/dev/null 2>&1 & echo $! >"$3"; exec sleep 30' \
     _ "$PROG" "$log" "$pidf" &
   wp=$!
   for _ in $(seq 1 50); do [ -s "$pidf" ] && break; sleep 0.1; done
@@ -209,6 +209,36 @@ orphan_case() {  # $1 label, $2 how the run ends: exit | kill
 }
 orphan_case "run exits normally" exit
 orphan_case "run is SIGKILLed, so no trap runs" kill
+
+# 16. pi_log: the event log keeps events, not every token. pi writes one message_update per streaming delta - 169 MB in
+# 13 minutes on a fast lane - and nothing downstream reads them (the card, usage, review and this reader all work from
+# message_end and the tool events).
+PLOG="$ROOT/lib/harness/pi_log.py"
+{
+  printf '%s\n' '{"type":"message_start"}'
+  for i in $(seq 1 500); do printf '%s\n' "{\"type\":\"message_update\",\"i\":$i}"; done
+  printf '%s\n' '{"type":"tool_execution_start","toolName":"read","args":{"path":"a"}}'
+  printf '%s\n' '{"type":"message_end","message":{"role":"assistant"}}'
+} > "$TMP/deltas.jsonl"
+python3 -I "$PLOG" --out "$TMP/kept.jsonl" < "$TMP/deltas.jsonl" 2>"$TMP/plog.err"
+rc=$?
+if [ "$rc" = 0 ] && [ "$(wc -l < "$TMP/kept.jsonl")" = 3 ] \
+   && grep -q '"message_start"' "$TMP/kept.jsonl" && grep -q '"message_end"' "$TMP/kept.jsonl" \
+   && grep -q '"tool_execution_start"' "$TMP/kept.jsonl" && ! grep -q 'message_update' "$TMP/kept.jsonl" \
+   && grep -q 'dropped 500 streaming delta' "$TMP/plog.err"; then
+  ok "pi_log drops streaming deltas and keeps every other event"
+else bad "pi_log deltas: rc $rc, $(wc -l < "$TMP/kept.jsonl") lines kept, $(cat "$TMP/plog.err")"; fi
+
+python3 -I "$PLOG" --out "$TMP/kept2.jsonl" --keep-deltas 2 < "$TMP/deltas.jsonl" 2>/dev/null
+if [ "$(grep -c 'message_update' "$TMP/kept2.jsonl")" = 2 ]; then ok "pi_log --keep-deltas keeps exactly that many"
+else bad "pi_log --keep-deltas: $(grep -c 'message_update' "$TMP/kept2.jsonl") kept"; fi
+
+python3 -c "
+for i in range(4000): print('{\"type\":\"message_end\",\"n\":%d,\"pad\":\"%s\"}' % (i, 'x'*200))" \
+  | python3 -I "$PLOG" --out "$TMP/capped.jsonl" --max-mb 0.1 2>/dev/null
+if [ "$(stat -c %s "$TMP/capped.jsonl")" -le 110000 ] && grep -q '"log_truncated"' "$TMP/capped.jsonl"; then
+  ok "pi_log stops at --max-mb and says it truncated"
+else bad "pi_log cap: $(stat -c %s "$TMP/capped.jsonl") bytes, marker $(grep -c log_truncated "$TMP/capped.jsonl")"; fi
 
 kill "$SPID" 2>/dev/null || true
 wait "$SPID" 2>/dev/null || true

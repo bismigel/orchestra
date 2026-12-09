@@ -518,21 +518,41 @@ launch_worker() {
   ORCH_FOLLOWER=""
   : > "$out.jsonl"; rm -f "$out.overbudget"
   set +e
+  # The harness's stdout goes through a FIFO and a filter that drops pi's per-token streaming deltas: 169 MB in 13
+  # minutes on a fast lane, and nothing downstream reads them (the card, usage, review and the progress reader all
+  # work from message_end and the tool events). The filter runs OUTSIDE the sandbox, so it needs no bind and a worker
+  # cannot alter it; when the harness dies the pipe closes and it exits by itself.
+  local pipe="$out.pipe" logf="" 
+  if [ -n "${ORCHESTRA_LOG_FILTER:-1}" ] && [ "${ORCHESTRA_LOG_FILTER:-1}" != 0 ]; then
+    rm -f "$pipe"; mkfifo "$pipe"
+    python3 -I "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)/lib/harness/pi_log.py" \
+      --out "$out.jsonl" < "$pipe" 2>> "$out.err" &
+    logf=$!
+  fi
   # The key reaches the sandbox through file descriptor 9 as a read-only file, never on a command line or disk.
   # stdin is closed: headless harnesses (pi -p) read piped stdin and would wait forever.
-  timeout --kill-after=30s "$limit" "${sandbox[@]}" "${hargv[@]}" \
-    9< <(printf '%s' "$key") < /dev/null >> "$out.jsonl" 2> "$out.err" &
+  if [ -n "$logf" ]; then
+    timeout --kill-after=30s "$limit" "${sandbox[@]}" "${hargv[@]}" \
+      9< <(printf '%s' "$key") < /dev/null > "$pipe" 2> "$out.err" &
+  else
+    timeout --kill-after=30s "$limit" "${sandbox[@]}" "${hargv[@]}" \
+      9< <(printf '%s' "$key") < /dev/null >> "$out.jsonl" 2> "$out.err" &
+  fi
   ORCH_TPID=$!
+  ORCH_LOGF=${logf:-}
   trap launch_interrupted INT TERM
   # Live progress: one line per tool call on stderr, so a background run's output shows what the worker is doing.
   # It only reads the event log; it never talks to the worker. ORCHESTRA_PROGRESS=0 turns the lines off.
   if [ -n "$progress" ] && { [ "${ORCHESTRA_PROGRESS:-1}" != 0 ] || [ "$cap" != 0 ]; }; then
     local -a fargs=(follow "$out.jsonl" --task "$label" --start "$(date +%s)" --max-cost "$cap" --kill "$ORCH_TPID"
-                    --flag "$out.overbudget")
+                    --flag "$out.overbudget" --parent "$$")
     [ "${ORCHESTRA_PROGRESS:-1}" != 0 ] || fargs+=(--quiet)
     python3 -I "$progress" "${fargs[@]}" >&2 & follower=$!; ORCH_FOLLOWER=$follower
   fi
   wait "$ORCH_TPID"; LAUNCH_RC=$?
+  # Close the pipe from our side too, then let the filter finish the line it has and file the log away.
+  [ -z "${ORCH_LOGF:-}" ] || { rm -f "$pipe"; wait "$ORCH_LOGF" 2>/dev/null || true; }
+  ORCH_LOGF=""
   trap - INT TERM; ORCH_TPID=""; ORCH_FOLLOWER=""
   # It may already have exited by itself (it saw the end event). The reader also exits on its own when this process
   # dies (pi_progress.py checks getppid), but a reader that has to be told is cheaper than one that has to notice.
@@ -546,6 +566,7 @@ launch_interrupted() {
   if [ -n "${ORCH_TPID:-}" ]; then kill -TERM "$ORCH_TPID" 2>/dev/null || true; fi
   # The reader is a child of this shell: a signal path that leaves it behind leaks a process per interrupted run.
   if [ -n "${ORCH_FOLLOWER:-}" ]; then kill -TERM "$ORCH_FOLLOWER" 2>/dev/null || true; fi
+  if [ -n "${ORCH_LOGF:-}" ]; then kill -TERM "$ORCH_LOGF" 2>/dev/null || true; fi
   log "interrupted: the worker was stopped"
   exit 130
 }
