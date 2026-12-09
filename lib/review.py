@@ -28,6 +28,16 @@ EXIT_MEANING = {
 }
 
 
+def exit_meaning(code, result):
+    """Exit 4 has two cases, and they need different answers. A run that exited without writing a report never crossed
+    the death line: the work is usually in the worktree and only the report is missing (a real one: 68 tool calls, every
+    file written, 14 context compactions, no report). Calling that 'no valid report' sends the orchestrator looking for a
+    broken worker instead of at the checklist. A run that died is the other case, and `status` says so."""
+    if code == 4 and isinstance(result, dict) and result.get("report_missing"):
+        return "finished, no report"
+    return EXIT_MEANING.get(code, "harness failed")
+
+
 def fail(message):
     print(f"review: {message}", file=sys.stderr)
     return 2
@@ -242,7 +252,7 @@ def collect(args, state):
             raw = result.get("exit")
             exit_code = int_or_none(raw)
             if exit_code is not None:
-                meaning = EXIT_MEANING.get(exit_code, "harness failed")
+                meaning = exit_meaning(exit_code, result)
             secs = int_or_none(result.get("secs"))
             # The text header has always shown a non-numeric exit as-is; keep that byte for byte.
             try:
@@ -251,7 +261,7 @@ def collect(args, state):
                 display_code = str(raw)
             took = duration(result.get("secs"))
             run_display = {
-                "exit": f"exit {display_code} ({EXIT_MEANING.get(display_code, 'harness failed')})",
+                "exit": f"exit {display_code} ({exit_meaning(exit_code, result)})",
                 "took": f" · {took}" if took else "",
             }
         else:
@@ -295,6 +305,12 @@ def collect(args, state):
     }
     if valid:
         data["_status_line"] = f"{report.get('status', '')}: {report.get('summary', '')}"
+    elif isinstance(result, dict) and result.get("report_missing"):
+        # The facts the log already holds, so nobody has to grep a 20 MB event log to find out what happened.
+        data["report_missing"] = True
+        for k in ("tool_calls", "turns", "compactions", "last_action", "files_touched"):
+            if k in result:
+                data[k] = result[k]
 
     changed = changed_files(args.worktree, args.base)
     generated_globs = args.generated.split()
@@ -397,7 +413,16 @@ def render_text(data):
                 print(f"  {line}")
 
     if not data["report_valid"]:
-        print(f"{'status':<10}no valid report")
+        if data.get("report_missing"):
+            print(f"{'status':<10}finished, no report - the run exited, it did not die")
+            print(f"{'work':<10}{data.get('tool_calls', 0)} tool calls · "
+                  f"{len(data.get('files_touched') or [])} file(s) touched · "
+                  f"{data.get('compactions', 0)} compactions")
+            if data.get("last_action"):
+                print(f"{'last':<10}{data['last_action']}")
+            print(f"{'recover':<10}read .orchestra/checklist.md for what is left, then re-run with --feedback")
+        else:
+            print(f"{'status':<10}no valid report")
     else:
         print(f"{'status':<10}{data['_status_line']}")
         blocking = data["blocking"]
@@ -481,8 +506,14 @@ PUBLIC_KEYS = ("task", "run", "candidate", "report_valid", "status", "summary", 
                "acceptance", "proofs", "diff")
 
 
+# Present only when the run exited without a report: a normal run's JSON keeps its exact shape.
+OPTIONAL_KEYS = ("report_missing", "tool_calls", "turns", "compactions", "last_action", "files_touched")
+
+
 def render_json(data):
-    print(json.dumps({key: data[key] for key in PUBLIC_KEYS}, indent=1))
+    out = {key: data[key] for key in PUBLIC_KEYS}
+    out.update({key: data[key] for key in OPTIONAL_KEYS if key in data})
+    print(json.dumps(out, indent=1))
 
 
 def main(argv):

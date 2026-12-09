@@ -31,7 +31,10 @@ proof is *which* model answered, so probe it when a lane, key or model list chan
    refactor in such an area is still `split`. Several native edits in a row on source files means you skipped the
    spec.
 2. **Spec**: goal, Owns/Touches paths, decisions, acceptance the worker can run with `proof:` lines, out of scope.
-   Write the risky test rows yourself, negatives included. Beyond a few files, scout the draft first:
+   Write the risky test rows yourself, negatives included. **A task's file count is a context budget**: the lint's L12
+   warns above two `Owns` paths and louder above three (`Touches` is not counted) — a cheap model that must read four
+   unrelated areas before it may write compacts its context away and stops writing. Split it, or tighten what it must
+   read (`.orchestra/context.md`, line ranges instead of whole files). Beyond a few files, scout the draft first:
    `orchestra-worker scout <id> --spec <draft>` (read-only, cents). Then `orchestra-task lint <id> --strict`.
 3. **Launch** in the background: `orchestra-worker run <id> --spec <file>` (later rounds: `--feedback <file>`). At
    most 2-3 workers. Model, key and sandbox come from config: never put a key on the command line. Read only the
@@ -39,11 +42,17 @@ proof is *which* model answered, so probe it when a lane, key or model list chan
    `--allow-stale` if intended); exit 5 = over `ORCHESTRA_MAX_COST`, find out why first.
    If the worktree command would push a branch you may not push yet: `run --local-worktree`.
    `orchestra-worker status` shows what is running; `orchestra-worker board status` is the cheap read of the board.
+   **Context pressure is visible while it runs**: `⟳ context compacted (2, overflow)` in the progress output means the
+   model hit its context limit (`threshold` is routine). Repeated overflows predict a lost report — the answer is a
+   smaller task, not a longer timeout.
    **Silence is not a verdict.** If a log or a tool call ends without a card, ask `orchestra-worker status`: a run that
    is really gone shows as **stale**, and one that is still going shows there too. In pi, an aborted `orchestra_run`
    leaves the worker running and returns a card saying so (`ORCHESTRA_ABORT_ON_SESSION_END=1` stops it instead).
 4. **Review** every run: `orchestra-worker review <id>` (decide each **blocking** question, skim **assumed** calls,
-   check files outside the paths), then `orchestra-worker diff <id>`, `orchestra-worker prove <id>` (a report is a
+   check files outside the paths). **Exit 4 has two cases**: `finished, no report` means the run exited and skipped the
+   report — the work is in the worktree, and review prints the derived facts and points at `.orchestra/checklist.md`
+   (built from the spec before the run, so it survives compaction); recover with `--feedback` for what is left, do not
+   re-run the task. A missing report is never evidence that nothing was done. Then `orchestra-worker diff <id>`, `orchestra-worker prove <id>` (a report is a
    claim, a proof is evidence) and your own probes on anything risky. → `guide orchestrator --section review`
 5. **Feedback** as a table of failing cases (input, actual, required) plus the rule; after ~3 rounds finish it
    yourself. → `guide orchestrator --section feedback`

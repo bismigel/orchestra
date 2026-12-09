@@ -200,6 +200,30 @@ run_review_json || true
 json_check "--json unknown exit is null" 'd["run"]["exit"] is None and d["run"]["meaning"] == ""'
 mv "$TMP/run-1.result.json" "$WT/.orchestra/runs/run-1.result.json"
 
+# 3b. Exit 4 has two cases. A run that exited without a report is finished, not died: review names it, prints the facts
+# the log already holds, and points at the checklist - so nobody reads a missing report as "the worker did nothing".
+mv "$WT/.orchestra/report.json" "$TMP/report.json"
+printf '{"exit":4,"secs":900,"report_missing":true,"tool_calls":68,"turns":40,"compactions":14,"last_action":"edit lib/a.sh","files_touched":["lib/a.sh","lib/b.sh"]}\n' \
+  > "$WT/.orchestra/runs/run-1.result.json"
+run_review || true
+has "a run that exited without a report is finished, not died" "finished, no report - the run exited, it did not die"
+has "the derived work is shown" "68 tool calls"
+has "the compaction count is shown" "14 compactions"
+has "the recovery path is the checklist" "read .orchestra/checklist.md"
+hasnt "it is not called a broken report" "no valid report"
+run_review_json || true
+json_check "--json carries report_missing and the facts" \
+  'd["report_missing"] is True and d["compactions"]==14 and d["tool_calls"]==68 and d["files_touched"]==["lib/a.sh","lib/b.sh"]'
+# An invalid report is the other case, and must keep its own wording.
+printf '{"exit":4,"secs":10}\n' > "$WT/.orchestra/runs/run-1.result.json"
+printf '{not json' > "$WT/.orchestra/report.json"
+run_review || true
+has "an invalid report keeps its own wording" "no valid report"
+run_review_json || true
+json_check "--json omits report_missing for a normal or invalid-report run" '"report_missing" not in d'
+mv "$TMP/report.json" "$WT/.orchestra/report.json"
+printf '{"exit":0,"secs":65}\n' > "$WT/.orchestra/runs/run-1.result.json"
+
 # 4. Proofs are bound to the exact tree: a current row passes, an old row is not counted, no row is not run.
 TREE=$(current_tree "$WT")
 printf '{"check":"true","exit":0,"secs":1,"tree":"%s"}\n' "$TREE" > "$WT/.orchestra/proofs.jsonl"

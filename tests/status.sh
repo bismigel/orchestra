@@ -35,19 +35,43 @@ json.dump({"task": "T02", "pid": int(pid), "run": 1, "worktree": path.rsplit("/.
            "started": int(time.time()) - 7260, "started_at": "2026-01-01T00:00:00Z"}, open(path, "w"))
 PY
 
+# A live run with a progress reader: context pressure is part of "what is it doing now", because a run climbing towards
+# overflow is the one that stops writing. Every harness's orchestrator reads `status`.
+mkdir -p "$TMP/repo-worktrees/T03/.orchestra/runs"
+cat > "$TMP/repo-worktrees/T03/.orchestra/runs/run-1.jsonl" <<'JSONL'
+{"type":"session","cwd":"/w"}
+{"type":"compaction_start","reason":"threshold"}
+{"type":"tool_execution_start","toolName":"edit","args":{"path":"lib/a.sh"}}
+{"type":"compaction_start","reason":"overflow"}
+JSONL
+python3 -I - "$TMP/repo-worktrees/T03/.orchestra/run.json" "$LIVE" "$ROOT" <<'PY'
+import json, sys, time
+path, pid, root = sys.argv[1:]
+wt = path.rsplit("/.orchestra/", 1)[0]
+json.dump({"task": "T03", "pid": int(pid), "run": 1, "worktree": wt,
+           "model": "deepseek/deepseek-flash", "harness": "pi", "profile": "dev",
+           "progress": root + "/lib/harness/pi_progress.py", "events": wt + "/.orchestra/runs/run-1.jsonl",
+           "started": int(time.time()) - 30, "started_at": "2026-01-01T00:00:00Z"}, open(path, "w"))
+PY
+
 out=$(cd "$REPO" && "$WORKER" status 2>/dev/null)
 grep -q "T01 .*running" <<<"$out" && ok "live pid reported running" || bad "live pid not reported running: $out"
 grep -q "T02 .*stale"   <<<"$out" && ok "dead pid reported stale"   || bad "dead pid not reported stale: $out"
 grep -qE "2m0[56]s"     <<<"$out" && ok "elapsed formatted from started" || bad "elapsed missing: $out"
 grep -q "T02" <<<"$(cd "$REPO" && "$WORKER" status 2>&1 >/dev/null)" && ok "stale run explained on stderr" || bad "no stale hint"
 
+grep -q "T03 .*2 compactions" <<<"$out" && ok "status shows live context pressure" || bad "no compaction count: $out"
+
 js=$(cd "$REPO" && "$WORKER" status --json 2>/dev/null)
 python3 -I - "$js" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1])
-assert d["running"] == 1, d["running"]
+assert d["running"] == 2, d["running"]   # T01 and T03 share the live pid; T02 is gone
 by = {r["task"]: r for r in d["runs"]}
 assert by["T01"]["state"] == "running", by["T01"]
+assert by["T03"]["compactions"] == 2, by["T03"]
+assert by["T03"]["tool_calls"] == 1 and by["T03"]["files_touched"] == ["lib/a.sh"], by["T03"]
+assert by["T01"]["compactions"] is None, by["T01"]   # no reader: unknown, never a fabricated zero
 assert by["T02"]["state"] == "stale", by["T02"]
 assert by["T01"]["elapsed_seconds"] >= 120, by["T01"]
 assert by["T01"]["model"] and by["T01"]["worktree"], by["T01"]
