@@ -101,6 +101,7 @@ def cmd_snapshot(path):
     cost = 0.0
     compactions = 0
     compaction_reasons = []
+    truncations = 0
     last_action = ""
     files_touched = []
     seen = set()
@@ -131,6 +132,11 @@ def cmd_snapshot(path):
                 message = event.get("message")
                 if isinstance(message, dict) and message.get("role") == "assistant":
                     responses += 1
+                    # A turn cut off at the output limit lost work silently. GVS5H (arXiv 2608.26480) refuses to let a
+                    # truncated reply overwrite the durable notes and tells the manager to prefer a simpler approach;
+                    # the same fact belongs here, where the orchestrator can see it.
+                    if message.get("stopReason") == "length":
+                        truncations += 1
                     usage = message.get("usage")
                     if isinstance(usage, dict):
                         cost_info = usage.get("cost")
@@ -149,6 +155,7 @@ def cmd_snapshot(path):
         "files_touched": files_touched,
         "compactions": compactions,
         "compaction_reasons": compaction_reasons,
+        "truncations": truncations,
     }))
     return 0
 
@@ -215,6 +222,7 @@ class Follower:
         self.cwd = ""
         self.calls = 0
         self.compactions = 0
+        self.truncations = 0
         self.last_tool = start
         self.last_beat = start
 
@@ -259,6 +267,10 @@ class Follower:
         elif kind == "message_end":
             message = event.get("message")
             if isinstance(message, dict) and message.get("role") == "assistant":
+                if message.get("stopReason") == "length":
+                    self.truncations += 1
+                    self.emit(f"{self.task} {self.elapsed()} \u26a0 output truncated ({self.truncations})"
+                              " - the model hit its output limit; work in that turn was lost", always=True)
                 usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
                 cost = usage.get("cost") if isinstance(usage.get("cost"), dict) else {}
                 try:
@@ -299,7 +311,8 @@ class Follower:
             return
         self.done = True
         self.emit(f"{self.task} {self.elapsed()} \u25a0 done: {self.calls} tool calls"
-                  + (f", {self.compactions} compactions" if self.compactions else ""))
+                  + (f", {self.compactions} compactions" if self.compactions else "")
+                  + (f", {self.truncations} truncated" if self.truncations else ""))
 
     def run(self):
         signal.signal(signal.SIGTERM, self.on_term)

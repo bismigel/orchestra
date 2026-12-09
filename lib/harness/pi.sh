@@ -35,7 +35,7 @@ harness_usage() {
   python3 -I - "$1" <<'PY'
 import json, sys
 t = {"responses": 0, "input": 0, "output": 0, "cache_read": 0, "reasoning": 0, "cost": 0.0,
-     "compactions": 0, "compaction_reasons": []}
+     "compactions": 0, "compaction_reasons": [], "truncations": 0}
 for line in open(sys.argv[1], errors="replace"):
     try: e = json.loads(line)
     except ValueError: continue
@@ -47,6 +47,7 @@ for line in open(sys.argv[1], errors="replace"):
     if e.get("type") != "message_end" or not isinstance(m, dict) or m.get("role") != "assistant": continue
     u = m.get("usage") or {}
     t["responses"] += 1
+    if m.get("stopReason") == "length": t["truncations"] += 1
     t["input"] += u.get("input", 0) or 0
     t["output"] += u.get("output", 0) or 0
     t["cache_read"] += u.get("cacheRead", 0) or 0

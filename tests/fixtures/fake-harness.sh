@@ -6,7 +6,7 @@
 harness_argv() {
   local -n _argv=$1; local task=$2
   _argv=(bash -c '
-    task=$1 model=$2 report=$3 keyvar=$4 want=$5 compact=$6   # want = sha256 of the expected key; never an argument
+    task=$1 model=$2 report=$3 keyvar=$4 want=$5 compact=$6 trunc=$8   # want = sha256 of the key; never an argument
     secret=${!keyvar:-}
     printf "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"provider\":\"%s\",\"model\":\"%s\",\"usage\":{\"input\":10,\"output\":5,\"cost\":{\"total\":0.001}}}}\n" "${model%%/*}" "${model#*/}"
     # Context pressure and a tool call: real input for the compaction count and the report-missing facts.
@@ -14,6 +14,9 @@ harness_argv() {
       printf "{\"type\":\"compaction_start\",\"reason\":\"%s\"}\n" "$([ "$i" = 0 ] && echo overflow || echo threshold)"
       i=$((i+1))
     done
+    if [ "$8" != 0 ]; then
+      printf "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"length\",\"provider\":\"%s\",\"model\":\"%s\",\"usage\":{\"input\":1,\"output\":1}}}\n" "${model%%/*}" "${model#*/}"
+    fi
     if [ "${compact:-0}" -gt 0 ]; then
       printf "{\"type\":\"tool_execution_start\",\"toolName\":\"edit\",\"args\":{\"path\":\"lib/a.sh\"}}\n"
     fi
@@ -23,10 +26,13 @@ harness_argv() {
     case "$report" in
       valid) printf "{\"task\":\"%s\",\"status\":\"done\",\"summary\":\"ok\",\"files_changed\":[],\"checks\":[],\"open_questions\":[]}" "$task" > .orchestra/report.json ;;
       invalid) echo "{not json" > .orchestra/report.json ;;
+      # A claim that contradicts its own evidence: done, with a failing check / an unmet acceptance item.
+      contradict) printf "{\"task\":\"%s\",\"status\":\"done\",\"summary\":\"ok\",\"files_changed\":[],\"checks\":[{\"command\":\"./t.sh\",\"result\":\"fail\"}],\"open_questions\":[]}" "$task" > .orchestra/report.json ;;
+      unmet) printf "{\"task\":\"%s\",\"status\":\"done\",\"summary\":\"ok\",\"files_changed\":[],\"checks\":[],\"open_questions\":[],\"acceptance\":[{\"item\":\"the card names the model\",\"met\":false}]}" "$task" > .orchestra/report.json ;;
     esac
     # FAKE_END=1: announce the end, then linger, so the progress follower exits before the run does (a race that
     # once aborted runs under set -e).
-    if [ "$7" = 1 ]; then echo "{\"type\":\"agent_end\"}"; sleep 2; fi' fake "$task" "${FAKE_MODEL:?}" "${FAKE_REPORT:-valid}" "${ORCHESTRA_KEY_ENV:-}" "$(printf %s "${FAKE_SECRET:-}" | sha256sum | cut -d" " -f1)" "${FAKE_COMPACT:-0}" "${FAKE_END:-0}")
+    if [ "$7" = 1 ]; then echo "{\"type\":\"agent_end\"}"; sleep 2; fi' fake "$task" "${FAKE_MODEL:?}" "${FAKE_REPORT:-valid}" "${ORCHESTRA_KEY_ENV:-}" "$(printf %s "${FAKE_SECRET:-}" | sha256sum | cut -d" " -f1)" "${FAKE_COMPACT:-0}" "${FAKE_END:-0}" "${FAKE_TRUNC:-0}")
 }
 # Event parsing is the real pi adapter's, so these tests cover it too.
 # FAKE_NO_MODEL=1: a harness that answers but reports no model list. The allowlist must refuse it, not pass by silence

@@ -24,6 +24,7 @@ EXIT_MEANING = {
     0: "ok",
     3: "disallowed model: discard",
     4: "no valid report",
+    6: "claimed done, proofs fail",
     124: "timed out",
 }
 

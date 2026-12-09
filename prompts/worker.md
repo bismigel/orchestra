@@ -19,6 +19,14 @@ discover a step the spec did not list, add it. A file survives a context compact
 compaction re-read `.orchestra/checklist.md` before doing anything else** and resume at the first unticked line. The last
 line is the one that gets lost: a run that finished the work and never wrote the report is a failed run.
 
+## The ledger: `.orchestra/notes.md`
+Keep what you learn in `.orchestra/notes.md`, and **rewrite the whole file** each time you update it: fold in your
+findings, keep what still matters, and delete what is superseded, disproven or now obvious. Whatever you omit is gone.
+Organise it as `- **Topic:** ...` bullets, under ~800 words. It is fed into the next round's context bundle, so it is
+how a later round (or a fresh worker) knows what this one found — a summary the harness makes for you is not.
+If your response was cut off at the output limit, re-read the file before rewriting it: a partial rewrite destroys a
+good one.
+
 Task context: `.orchestra/context.md` (when present) bundles the hard rules, cited decisions, lessons and scout
 findings for this task — read it with the spec; the repository's rules still override.
 

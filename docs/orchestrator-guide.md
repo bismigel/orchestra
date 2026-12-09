@@ -117,8 +117,25 @@ it applies to that one run. A lane that already holds the model is re-verified, 
 the decision — including a blocked eviction — without touching the GPU.
 
 ## Reviewing a finished run
-Exit codes: `0` ran and reported · `3` a disallowed model answered: discard the run · `4` no valid report ·
+Exit codes: `0` ran and reported · `3` a disallowed model answered, or the harness named no model: discard the run ·
+`4` no valid report, or a report that contradicts its own evidence · **`6` claimed done and the spec's own proofs fail** ·
 `124` timed out · other: the harness failed (read `.orchestra/runs/run-N.err`).
+
+**A claim is tested, not taken.** Three gates run before you ever read the report, all from
+[GVS5H](https://arxiv.org/abs/2608.26480)'s finding that the tests must override the manager's "done":
+- `status: done` with a **failing check** or an **unmet acceptance item** in the same report is refused (exit 4). A
+  claim that contradicts its own evidence is not a claim.
+- `status: done` runs the spec's **`proof:` commands** on the worktree the moment the worker exits (exit 6 on failure).
+  Rows are recorded exactly as `prove` records them, so a later `prove` skips them for that tree — the work moves
+  earlier, it is not done twice. `ORCHESTRA_RUN_PROOF=0` skips the gate; the repository gate still runs at `prove`/`land`.
+- A feedback round whose **worktree tree is identical** to the previous round's prints `NO PROGRESS` on the card. No
+  progress is a fact, not a judgment: finish it yourself or change the approach, do not spend a third round on it.
+
+Two facts the card now carries that used to be invisible: **`truncated N turn(s)`** (a turn hit the output limit and
+lost work — prefer a smaller task or a different approach over another round of the same) and **`N compactions`**.
+The worker also keeps a **ledger**, `.orchestra/notes.md`: rewritten whole each round, ~800 words, deleting what is
+superseded or disproven. It is bundled first into the next round's `context.md`, so a continuing round reads what the
+last one found instead of re-deriving it.
 
 **Exit 4 has two cases, and they need different answers.** `finished, no report` means the run exited normally and
 skipped the report: the work is usually in the worktree, and `review` prints the tool calls, files touched, compactions

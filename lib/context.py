@@ -24,6 +24,9 @@ PROVENANCE = ("Bundled by orchestra from the planning pack; the task spec is sep
 TRUNCATION = "\n[context truncated at %d bytes; see docs/plan/ and the scout report for the rest]\n"
 
 
+NOTES_MAX_CHARS = 6000   # ~800 words of curated notes; the worker is told to keep it under that
+
+
 def read_text(path):
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -175,7 +178,7 @@ def find_spec(repo, task, spec):
     return matches[0] if matches else ""
 
 
-def bundle(repo, task, spec_path, max_bytes):
+def bundle(repo, task, spec_path, max_bytes, notes_path=""):
     if not spec_path:
         return ""
     spec_text = read_text(spec_path)
@@ -188,6 +191,14 @@ def bundle(repo, task, spec_path, max_bytes):
     title = front_matter.get("title") or task
 
     sections = []
+    # The ledger: what the previous round learned, curated by the worker itself. GVS5H (arXiv 2608.26480) attributes
+    # its gain to decomposition and persistent context, and keeps the notes bounded by REWRITING them each round -
+    # delete what is superseded - rather than letting a harness compact them involuntarily. First section, because a
+    # continuing round needs it more than it needs the architecture rules again.
+    if notes_path:
+        notes = read_text(notes_path).strip()
+        if notes:
+            sections.append(("Notes from the previous round", notes[:NOTES_MAX_CHARS]))
     rules = hard_rules(os.path.join(repo, "docs", "plan", "architecture.md"))
     if rules:
         sections.append(("Hard rules", rules))
@@ -235,7 +246,8 @@ def main(argv):
 
     repo = os.path.abspath(a.repo)
     spec_path = find_spec(repo, a.task, a.spec)
-    text = bundle(repo, a.task, spec_path, a.max_bytes)
+    notes_path = os.path.join(os.path.dirname(os.path.abspath(a.out)), "notes.md") if a.out else ""
+    text = bundle(repo, a.task, spec_path, a.max_bytes, notes_path)
 
     if a.out:
         if text:

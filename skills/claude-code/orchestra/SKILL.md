@@ -52,7 +52,10 @@ proof is *which* model answered, so probe it when a lane, key or model list chan
    check files outside the paths). **Exit 4 has two cases**: `finished, no report` means the run exited and skipped the
    report — the work is in the worktree, and review prints the derived facts and points at `.orchestra/checklist.md`
    (built from the spec before the run, so it survives compaction); recover with `--feedback` for what is left, do not
-   re-run the task. A missing report is never evidence that nothing was done. Then `orchestra-worker diff <id>`, `orchestra-worker prove <id>` (a report is a
+   re-run the task. A missing report is never evidence that nothing was done. **A claim is tested, not taken**:
+   `done` with a failing check or unmet acceptance is refused, `done` runs the spec's `proof:` commands as the worker
+   exits (**exit 6 = claimed done, proofs fail** — do not land it), and a round whose worktree is identical to the last
+   one prints `NO PROGRESS`: finish it yourself or change the approach, do not spend a third round. Then `orchestra-worker diff <id>`, `orchestra-worker prove <id>` (a report is a
    claim, a proof is evidence) and your own probes on anything risky. → `guide orchestrator --section review`
 5. **Feedback** as a table of failing cases (input, actual, required) plus the rule; after ~3 rounds finish it
    yourself. → `guide orchestrator --section feedback`
