@@ -2,7 +2,7 @@
 id: T25
 title: A run that dies leaves a decidable state, a record and a diagnosis
 status: ready
-depends: none
+depends: T28
 delegation: worker
 wave: 1
 ---
