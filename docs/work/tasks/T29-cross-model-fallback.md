@@ -22,15 +22,24 @@ unless the repository asked for it with `ORCHESTRA_FALLBACK_CROSS_MODEL=1`. The 
 - The same principle as issue #62: the artifact says what happened, and the default is the safe one.
 
 ## Decisions
-- **The test is the model, not the profile.** Before a fallback runs, resolve the fallback profile's model and compare it
-  with the claimed model (T24's `model` field). Same model → allowed (another host, another lane, a different key: the same
-  reader). Different model → refuse by default.
-- **`ORCHESTRA_FALLBACK_CROSS_MODEL`** (default `0`) in the profile or the environment is the only way to allow the second
-  case. It is per repository, like the fallback itself, because the answer to "may the reader change" is a product decision.
-- **A refusal is loud and cheap**: the run keeps its exit (124, 4, or the harness error), the card prints
-  `fallback refused: qwen4xtx (malunggay-ai/bakuran-qwen4-xtx) -> qwen (qwen-token-plan/deepseek-v4.1-flash-1017) would
-  change the model; set ORCHESTRA_FALLBACK_CROSS_MODEL=1`, and the record carries the same line. No worktree is created for
-  a refused retry, exactly like the lane guard's refusal.
+- **The reader is a triple: model id, alias, engine build.** Before a fallback runs, resolve it for the fallback profile and
+  compare it with the claimed one (T24's `model`, plus the alias the profile calls, plus `ORCHESTRA_MODEL_BUILD`). All three
+  equal → allowed (another host, another lane, a different key: the same reader). Any one different → refused by default.
+  The build is in the triple on measurement, not principle: on 2026-12-08 two engines served the *same GGUF sha* and one
+  answered a CV 82 while the other returned no usable evidence five times out of five — same model id, same file, different
+  reader. A card cannot explain that afterwards, so it must not happen by default.
+- **Unknown is different.** When either side has no declared build, the comparison fails and says so — defaulting to "same"
+  would let through exactly the case that bit. `ORCHESTRA_MODEL_BUILD` is a per-profile string (what the owner read from
+  `/props` or the release line), and `doctor` prints it when set. The gateway exposes no `/props`, so a build cannot be
+  discovered from the client side; declaring it is the honest mechanism, and leaving it unset means "do not switch by
+  default", which is the safe end of the same rule.
+- **`ORCHESTRA_FALLBACK_CROSS_MODEL`** (default `0`) in the profile or the environment is the only way to allow a
+  differing reader. It is per repository, like the fallback itself, because the answer to "may the reader change" is a product decision.
+- **A refusal is loud, cheap and names the field**: the run keeps its exit (124, 4, or the harness error), no worktree is
+  created, and the card says what would have changed rather than which profiles differ, e.g.
+  `fallback refused: reader would change (model: same, alias: same, build: b12973-59b716523 -> unknown); set
+  ORCHESTRA_FALLBACK_CROSS_MODEL=1`. The record carries the same line. Wording chosen to be read at 3 a.m.: the field that
+  differs first, then the values.
 - **Per-attempt models in the record**: `runs/run-N.result.json` gains `model` (the model of that attempt) and, on a retry,
   `fallback_from {profile, model, exit}`; the card prints a `models:` line when the attempts differ, so one glance answers
   "did this answer come from the model I asked for".
@@ -39,13 +48,14 @@ unless the repository asked for it with `ORCHESTRA_FALLBACK_CROSS_MODEL=1`. The 
 - **No change to the trigger set**: budget, policy, usage and SIGINT still never retry.
 
 ## Owns
-- `bin/orchestra-worker`: `load_config` key, the fallback decision (`fallback_profile`/`run_or_scout`), the per-attempt
-  record fields, `print_summary`'s `models:` line, `doctor`'s line.
+- `bin/orchestra-worker`: `load_config` keys (`ORCHESTRA_FALLBACK_CROSS_MODEL`, `ORCHESTRA_MODEL_BUILD`), the fallback
+  decision (`fallback_profile`/`run_or_scout`), the per-attempt record fields, `print_summary`'s `models:` line and the
+  refusal line, `doctor`'s two lines.
 
 ## Touches
-- `tests/run.sh`: same-model fallback still retries; a cross-model fallback with the gate off exits with its original code,
-  creates no second attempt and prints the refusal; with the gate on it retries and the card prints both models; the record
-  carries `model` per attempt.
+- `tests/run.sh`: the four comparison cases — all three equal (retries), model differs (refused), alias differs (refused),
+  build differs or unknown (refused, and the line names build `unknown`); with the gate on each of them retries and the card
+  prints both readers; the record carries `model` and `build` per attempt.
 - `tests/profile.sh`: the key is listed by `profile --json` and honoured from a profile block.
 - `tests/doctor.sh`: the `(cross-model refused)` suffix.
 - `config/config.example.env`: the key, commented, beside the fallback block.
@@ -59,7 +69,8 @@ unless the repository asked for it with `ORCHESTRA_FALLBACK_CROSS_MODEL=1`. The 
 - proof: `bash tests/doctor.sh`
 - proof: `bash tests/all.sh`
 - Manual: a local profile with `ORCHESTRA_FALLBACK_PROFILE` pointing at a cloud profile, forced to fail on a missing key:
-  the card refuses the switch and names both models; with `ORCHESTRA_FALLBACK_CROSS_MODEL=1` the retry runs and the card's
+  the card refuses the switch and names the field that differs (build, since none is declared); with
+  `ORCHESTRA_MODEL_BUILD` declared equal on both and `ORCHESTRA_FALLBACK_CROSS_MODEL=1` the retry runs and the card's
   `models:` line shows both.
 
 ## Out of scope
