@@ -223,3 +223,9 @@ First public version, extracted from a production pilot.
   yours; API key on a file descriptor; harness stdin closed.
 - Specs outside the worktree are copied in; reports validated against the schema's required fields.
 - Orchestrator guide, design notes, security model, Claude Code skill, installer, offline test suite (39 checks).
+
+- The event log keeps events, not every token: pi's per-token `message_update` deltas are dropped by a filter outside the
+  sandbox (`lib/harness/pi_log.py`, `ORCHESTRA_LOG_FILTER=1` to turn it off, `ORCHESTRA_LOG_MAX_MB` default 64 as a hard
+  cap). A 13-minute run on a fast lane wrote 169 MB of them and the progress reader following that file took a laptop to a
+  load average of 146; nothing downstream reads a delta (`message_end` and the tool events carry everything the card,
+  usage, review and the progress reader need).
