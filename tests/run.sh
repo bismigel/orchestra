@@ -99,13 +99,42 @@ assert "status" not in d, "the record must not guess a status"
 ' "$res" 2>/dev/null; then ok "[$sb] result.json names report_missing with derived facts, no guessed status"
     else bad "[$sb] report_missing facts: $(cat "$res" 2>/dev/null)"; fi
     expect_rc 4 "[$sb] invalid report fails the run" env FAKE_MODEL=fake/worker-1 FAKE_REPORT=invalid "$W" run "badrep-$sb" --spec spec.md
+    # A claim that contradicts its own evidence is not a claim (GVS5H: the tests override the manager's "done").
+    expect_rc 4 "[$sb] done with a failing check is refused" env FAKE_MODEL=fake/worker-1 FAKE_REPORT=contradict "$W" run "contra-$sb" --spec spec.md
+    has "[$sb] the refusal names the failing check" "its own checks failed: ./t.sh"
+    local cres; cres="$(dirname "$repo")/demo-worktrees/contra-$sb/.orchestra/runs/run-1.result.json"
+    if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert "report_missing" not in d, d' "$cres" 2>/dev/null; then
+      ok "[$sb] a contradictory report is not dressed as a missing one"
+    else bad "[$sb] contradictory report marked report_missing: $(cat "$cres" 2>/dev/null)"; fi
+    expect_rc 4 "[$sb] done with unmet acceptance is refused" env FAKE_MODEL=fake/worker-1 FAKE_REPORT=unmet "$W" run "unmet-$sb" --spec spec.md
+    has "[$sb] the refusal names the unmet item" "acceptance is unmet"
+    # Truncation: a turn cut off at the output limit lost work, and the card says so.
+    expect_rc 0 "[$sb] a truncated turn still reports" env FAKE_MODEL=fake/worker-1 FAKE_TRUNC=1 "$W" run "trunc-$sb" --spec spec.md
+    has "[$sb] the card names the truncated turns" "1 turn(s) hit the output limit"
     expect_rc 0 "[$sb] feedback round reuses the worktree" env FAKE_MODEL=fake/worker-1 "$W" run "ok-$sb" --feedback spec.md
     has "[$sb] second run counted" "run 2 exit 0"
+    # The fake harness writes no files, so a feedback round leaves the tree identical: that is no progress, and the
+    # card must say so rather than let a third round be spent on it (GVS5H stops the loop on a repeated task).
+    has "[$sb] a round that changed nothing is named on the card" "NO PROGRESS the worktree is identical to run 1"
     if [ -s "$(dirname "$repo")/demo-worktrees/ok-$sb/.orchestra/report.json" ] && \
        ! git -C "$(dirname "$repo")/demo-worktrees/ok-$sb" status --short | grep -q orchestra; then
       ok "[$sb] state stays out of git status"; else bad "[$sb] .orchestra/ shows in git status"; fi
   done
   if [ "${modes%% *}" = none ]; then echo "skip bwrap run tests: bubblewrap cannot create namespaces here"; fi
+
+  # The proof gate: the spec's own `proof:` commands run the moment the worker exits, and a failing one overrides a
+  # "done" claim. Rows are recorded as prove_all records them, so a later `prove` does not run them twice.
+  printf -- '---\nid: T7\ntitle: proofs\nstatus: ready\ndepends: none\ndelegation: worker\n---\n\n## Acceptance\n- `true` passes\n\n## Out of scope\nx\n\n## Checks\n- proof: `true`\n' > "$repo/pass-spec.md"
+  printf -- '---\nid: T8\ntitle: proofs\nstatus: ready\ndepends: none\ndelegation: worker\n---\n\n## Acceptance\n- `false` passes\n\n## Out of scope\nx\n\n## Checks\n- proof: `false`\n' > "$repo/fail-spec.md"
+  expect_rc 0 "a passing proof leaves the run ok" env FAKE_MODEL=fake/worker-1 "$W" run proofpass --spec pass-spec.md
+  local pj; pj="$(dirname "$repo")/demo-worktrees/proofpass/.orchestra/proofs.jsonl"
+  if [ -s "$pj" ] && python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; assert any(x["check"]=="true" and x["exit"]==0 for x in r), r' "$pj" 2>/dev/null; then
+    ok "the proof row is recorded for this tree, so prove will not run it twice"
+  else bad "no proof row: $(cat "$pj" 2>/dev/null)"; fi
+  expect_rc 6 "a failing proof overrides a done claim" env FAKE_MODEL=fake/worker-1 "$W" run prooffail --spec fail-spec.md
+  has "the card says the claim failed its proofs" "CLAIMED DONE, PROOFS FAIL"
+  has "the card tells the orchestrator what to do" "do not land it"
+  expect_rc 0 "ORCHESTRA_RUN_PROOF=0 skips the gate" env FAKE_MODEL=fake/worker-1 ORCHESTRA_RUN_PROOF=0 "$W" run proofskip --spec fail-spec.md
 
   # A spec COMMITTED in the repo is the normal case, and it is not copied to .orchestra/spec.md: the canonical path is
   # "$wt/$spec". Reading $state/spec.md instead built no checklist for every committed spec - a real run found this, the

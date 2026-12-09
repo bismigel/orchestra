@@ -290,6 +290,33 @@ SPEC
     bad "a feedback round wrote no context.md"; sed 's/^/     /' "$out" | tail -10
   fi
 
+  # 7. The ledger: a previous round's notes.md is bundled first, so a continuing round reads what the last one found
+  # before it re-reads the architecture. GVS5H attributes its gain to decomposition and persistent context.
+  local nd="$TMP/notes-state"; mkdir -p "$nd"
+  printf -- '- **Tried:** the recursive form; disproven by the empty-input case.\n- **Keep:** the guard in lib/p.py.\n' > "$nd/notes.md"
+  out=$(python3 -I "$CTX" --repo "$PACK" --task A1 --out "$nd/context.md" 2>/dev/null)
+  file_has "$nd/context.md" "## Notes from the previous round" "the ledger is a section"
+  file_has "$nd/context.md" "disproven by the empty-input case" "the ledger text appears"
+  if python3 -c '
+import sys
+t = open(sys.argv[1]).read()
+assert t.index("## Notes from the previous round") < t.index("## Hard rules"), "notes must come first"
+' "$nd/context.md" 2>/dev/null; then ok "the ledger comes before the hard rules"
+  else bad "the ledger is not the first section"; fi
+  # Bounded: a worker that ignores the word limit cannot blow the bundle.
+  python3 -c "print('- **Topic:** ' + 'x'*20000)" > "$nd/notes.md"
+  python3 -I "$CTX" --repo "$PACK" --task A1 --out "$nd/context.md" --max-bytes 60000 2>/dev/null
+  local nbytes; nbytes=$(python3 -c '
+import sys,re
+t=open(sys.argv[1]).read()
+m=re.search(r"## Notes from the previous round\n\n(.*?)\n\n## ", t, re.S)
+print(len(m.group(1)) if m else -1)' "$nd/context.md")
+  [ "$nbytes" -le 6000 ] && [ "$nbytes" -gt 0 ] && ok "the ledger is capped at 6000 chars ($nbytes)" \
+    || bad "ledger cap: $nbytes chars"
+  rm -f "$nd/notes.md"
+  python3 -I "$CTX" --repo "$PACK" --task A1 --out "$nd/context.md" 2>/dev/null
+  file_lacks "$nd/context.md" "Notes from the previous round" "no notes file: no ledger section"
+
   echo "context: $pass passed, $fail failed"
   [ "$fail" = 0 ]
 }

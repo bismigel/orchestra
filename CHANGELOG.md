@@ -1,6 +1,17 @@
 # Changelog
 
 ## 0.8.0 (unreleased)
+- **A claim is tested, not taken** (from [GVS5H](https://arxiv.org/abs/2608.26480), whose ledger-based self-orchestration
+  takes a locally served Qwen3.8-27B from 66.8% to 92.4% on LiveCodeBench Hard):
+  - `status: done` with a failing check or an unmet acceptance item in the same report is refused (exit 4).
+  - `status: done` runs the spec's `proof:` commands the moment the worker exits; a failure is **exit 6, claimed done,
+    proofs fail**. Rows are recorded as `prove` records them, so they are not run twice for the same tree.
+    `ORCHESTRA_RUN_PROOF=0` skips it.
+  - A feedback round whose worktree tree is identical to the previous round's prints `NO PROGRESS` on the card.
+  - Truncated turns (`stopReason: length`) are counted, reported live even with progress off, and named on the card:
+    work in those turns was lost.
+  - The worker keeps a ledger, `.orchestra/notes.md` — rewritten whole each round, ~800 words, deleting what is
+    superseded — and it is bundled first into the next round's `context.md`.
 - **The same signals reach every harness.** `review` (and the artifact, and pi's `orchestra_review`) now name exit 4's two
   cases: `finished, no report` prints the tool calls, files touched, compactions and last action derived from the log, and
   points at `.orchestra/checklist.md`; an invalid report keeps its own wording. `status` and the pi widget carry live

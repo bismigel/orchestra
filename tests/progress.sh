@@ -23,8 +23,8 @@ elif python3 -I - "$out" "$FIX" <<'PY'
 import json, os, sys
 d = json.loads(sys.argv[1])
 assert list(d) == ["tool_calls", "turns", "responses", "cost", "last_action", "last_activity", "files_touched",
-                   "compactions", "compaction_reasons"], list(d)
-assert d["compactions"] == 0 and d["compaction_reasons"] == [], d
+                   "compactions", "compaction_reasons", "truncations"], list(d)
+assert d["compactions"] == 0 and d["compaction_reasons"] == [] and d["truncations"] == 0, d
 assert d["tool_calls"] == 8, d["tool_calls"]
 assert d["turns"] == 2, d["turns"]
 assert d["responses"] == 3, d["responses"]
@@ -245,6 +245,30 @@ python3 -I "$PROG" follow "$TMP/compact.jsonl" --task T77 --start 0 --poll 0.05 
 if grep -q 'overflow' "$TMP/q.out" && ! grep -q 'threshold' "$TMP/q.out"; then
   ok "with --quiet an overflow still speaks, a routine compaction stays quiet"
 else bad "quiet compactions: $(cat "$TMP/q.out")"; fi
+
+# 15c. A turn cut off at the output limit lost work silently. GVS5H refuses to let a truncated reply overwrite the
+# durable notes and tells the manager to prefer a simpler approach; the fact belongs where the orchestrator sees it.
+cat > "$TMP/trunc.jsonl" <<'JSONL'
+{"type":"session","cwd":"/w"}
+{"type":"message_end","message":{"role":"assistant","stopReason":"length","usage":{"cost":{"total":0.001}}}}
+{"type":"tool_execution_start","toolName":"edit","args":{"path":"lib/a.sh"}}
+{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","usage":{"cost":{"total":0.001}}}}
+{"type":"agent_end"}
+JSONL
+out=$(python3 -I "$PROG" snapshot "$TMP/trunc.jsonl" 2>/dev/null)
+if python3 -I - "$out" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["truncations"] == 1, d
+assert d["responses"] == 2, d
+PY
+then ok "snapshot counts only the turns cut off at the output limit"
+else bad "snapshot truncations: $out"; fi
+
+python3 -I "$PROG" follow "$TMP/trunc.jsonl" --task T77 --start 0 --poll 0.05 --parent $$ --quiet > "$TMP/t.out" 2>&1
+if grep -q 'output truncated (1)' "$TMP/t.out" && grep -q 'work in that turn was lost' "$TMP/t.out"; then
+  ok "a truncated turn speaks even with --quiet, and says work was lost"
+else bad "follower truncation: $(cat "$TMP/t.out")"; fi
 
 # 16. pi_log: the event log keeps events, not every token. pi writes one message_update per streaming delta - 169 MB in
 # 13 minutes on a fast lane - and nothing downstream reads them (the card, usage, review and this reader all work from

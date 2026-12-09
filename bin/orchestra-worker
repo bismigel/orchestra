@@ -407,6 +407,11 @@ print(t)' "$tpl")
   local m bad=""
   for m in $used; do model_allowed "$m" || bad="$bad $m"; done
   harness_usage "$out.jsonl" > "$out.usage.json" || echo '{}' > "$out.usage.json"
+  local trunc=""
+  trunc=$(python3 -I -c 'import json,sys
+try: print(int(json.load(open(sys.argv[1])).get("truncations",0) or 0))
+except Exception: print(0)' "$out.usage.json" 2>/dev/null) || trunc=0
+  [ "${trunc:-0}" -gt 0 ] && log "output truncated $trunc time(s): work in those turns was lost - prefer a smaller task or a different approach"
 
   # A harness that answered but named no model cannot be checked, and an empty list iterates zero times: the allowlist
   # would pass by silence (issue #78). Refuse instead. A run with no responses at all keeps its own exit - it died or
@@ -420,10 +425,28 @@ except Exception: print(0)' "$out.usage.json" 2>/dev/null) || responses=0
     rc=3
   fi
 
-  local missing=""
+  # `missing` means the run wrote nothing: a report that exists but is invalid or contradicts itself is a different
+  # case, and dressing it as "finished, no report" would send the reader looking for work that is actually there.
+  local missing="" claimed=""
   if [ -n "$bad" ]; then log "MODEL POLICY: model(s) not allowed answered:$bad"; rc=3
   elif [ "$rc" = 3 ]; then :   # the no-model refusal above already decided it
-  elif ! check_report "$state/report.json" "$task"; then [ "$rc" = 0 ] && rc=4; missing=1
+  elif ! check_report "$state/report.json" "$task"; then
+    [ "$rc" = 0 ] && rc=4
+    [ -s "$state/report.json" ] || missing=1
+  fi
+  # The claim is tested against the spec's own proof commands the moment the run exits, not at land time after a review
+  # has been spent on it. Rows are recorded as prove_all records them, so `prove` does not run them twice for this tree.
+  if [ "$rc" = 0 ] && [ "${ORCHESTRA_RUN_PROOF:-1}" != 0 ]; then
+    claimed=$(python3 -I -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get("status",""))
+except Exception: print("")' "$state/report.json" 2>/dev/null) || claimed=""
+    if [ "$claimed" = "done" ]; then
+      run_spec_proofs "$wt" "$task"; local prc=$?
+      if [ "$prc" = 1 ]; then
+        log "CLAIMED DONE, PROOFS FAIL: the spec's own checks do not pass on this worktree"
+        rc=6
+      fi
+    fi
   fi
   # A run that exited without a report never crossed the death line: it is `finished, report missing`, not `died`. The
   # artifacts tell the cases apart in one ls, so the record names which one this is and carries the facts the log already
@@ -437,14 +460,30 @@ except Exception: print(0)' "$out.usage.json" 2>/dev/null) || responses=0
 d = {"exit": int(sys.argv[2]), "secs": int(sys.argv[3]), "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 if sys.argv[4]:
     d["fallback_from"] = {"profile": sys.argv[4], "exit": int(sys.argv[5] or 0)}
+d["tree"] = sys.argv[8] or None
 if sys.argv[6]:
     try: s = json.loads(sys.argv[7])
     except ValueError: s = {}
     d["report_missing"] = True
     for k in ("tool_calls", "turns", "compactions", "compaction_reasons", "last_action", "files_touched"):
         if k in s: d[k] = s[k]
+if int(sys.argv[2]) == 6:
+    d["proofs_failed"] = True
 json.dump(d, open(sys.argv[1], "w"))' \
-    "$out.result.json" "$rc" "$secs" "${ORCHESTRA_FALLBACK_FROM:-}" "${ORCHESTRA_FALLBACK_EXIT:-}" "$missing" "$snap"
+    "$out.result.json" "$rc" "$secs" "${ORCHESTRA_FALLBACK_FROM:-}" "${ORCHESTRA_FALLBACK_EXIT:-}" "$missing" "$snap" \
+    "$(work_tree "$wt")"
+  # GVS5H stops the loop when the manager reissues the same task: no progress is a fact, not a judgment. The tree is
+  # the fact here - a feedback round that changed nothing cannot have fixed anything, whatever its report claims.
+  if [ "$n" -gt 1 ]; then
+    local prev=""
+    prev=$(python3 -I -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get("tree") or "")
+except Exception: print("")' "$state/runs/run-$((n-1)).result.json" 2>/dev/null) || prev=""
+    local now_tree; now_tree=$(work_tree "$wt")
+    if [ -n "$prev" ] && [ "$prev" = "$now_tree" ]; then
+      log "NO PROGRESS: the worktree is identical to run $((n-1)) - this round changed nothing"
+    fi
+  fi
   print_summary "$task" "$state" "$n" "$rc" "$secs"
   herdr_notify_end "$task" "$rc" run
   git -C "$wt" status --short | grep -v '^?? \.orchestra/' | head -15 >&2 || true
@@ -1063,7 +1102,47 @@ if r["status"] not in ("done", "partial", "blocked"): sys.exit("orchestra-worker
 for k in ("assumptions", "out_of_scope_needed"):
     if k in r and not isinstance(r[k], list): sys.exit(f"orchestra-worker: report field {k} must be a list")
 if r["task"] != sys.argv[2]: sys.exit(f"orchestra-worker: report is for task {r['task']}, not {sys.argv[2]}")
+# A claim that contradicts its own evidence is not a claim. GVS5H (arXiv 2608.26480) lets the sample tests override the
+# manager's "done"; the cheapest form of that is here, where the report already carries the worker's own results.
+if r["status"] == "done":
+    failed = [c.get("command", "?") for c in r["checks"]
+              if isinstance(c, dict) and str(c.get("result", "")).lower() == "fail"]
+    if failed:
+        sys.exit("orchestra-worker: report claims done but its own checks failed: " + "; ".join(failed[:3]))
+    unmet = [a.get("item", "?") for a in (r.get("acceptance") or [])
+             if isinstance(a, dict) and a.get("met") is False]
+    if unmet:
+        sys.exit("orchestra-worker: report claims done but acceptance is unmet: " + "; ".join(unmet[:3]))
 PY
+}
+
+# spec_proofs <wt> <task>: the task's own `proof:` commands, without the repository gate. These are the acceptance
+# checks the spec names - the analogue of GVS5H's sample tests: cheap, targeted, and the worker's claim can be tested
+# against them the moment it exits, instead of at land time after the orchestrator has spent a review on it.
+spec_proofs() {
+  local spec; spec=$(spec_file "$1" "$2")
+  [ -n "$spec" ] && grep -oE 'proof:[[:space:]]*`[^`]+`' "$spec" | sed -E 's/^proof:[[:space:]]*`(.*)`$/\1/'
+  return 0
+}
+
+# run_spec_proofs <wt> <task>: run them and record each row exactly as prove_all does, so a later `prove` sees them as
+# already proven for this tree and does not run them twice. Returns 1 if any failed; 2 if the spec names none.
+run_spec_proofs() {
+  local wt=$1 task=$2 tree line n=0 ok=0 rc=0 log t0
+  tree=$(work_tree "$wt")
+  mkdir -p "$wt/.orchestra/proofs"
+  local devenv="$wt/.orchestra/devenv.sh"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue; n=$((n+1)); t0=$SECONDS; rc=0
+    log="$wt/.orchestra/proofs/run-$(date +%s)-$n.log"
+    if [ -s "$devenv" ]; then (cd "$wt" && bash -c '. "$1" >/dev/null 2>&1; shift; eval "$1"' _ "$devenv" "$line") > "$log" 2>&1 </dev/null || rc=$?
+    else (cd "$wt" && bash -c "$line") > "$log" 2>&1 </dev/null || rc=$?; fi
+    python3 -I -c 'import json,sys,time; print(json.dumps({"check":sys.argv[1],"exit":int(sys.argv[2]),"secs":int(sys.argv[3]),"tree":sys.argv[4],"at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"log":sys.argv[5]}))' \
+      "$line" "$rc" "$((SECONDS-t0))" "$tree" "$log" >> "$wt/.orchestra/proofs.jsonl"
+    if [ "$rc" != 0 ]; then ok=1; log "PROOF FAIL (exit $rc): $line"; fi
+  done < <(spec_proofs "$wt" "$task")
+  [ "$n" -gt 0 ] || return 2
+  return "$ok"
 }
 
 # card_model <events-file>: the model that actually answered, as the one card field both end cards print. Several
@@ -1099,7 +1178,7 @@ print_summary() {
   local task=$1 state=$2 n=$3 rc=$4 secs=${5:-}
   python3 -I - "$task" "$state" "$n" "$rc" "$secs" \
     "$(card_model "$state/runs/run-$n.jsonl")" "$(card_fallback ", this attempt on run $n")" <<'PY' >&2
-import json, sys, glob
+import json, os, sys, glob
 task, state, n, rc, secs, model, fallback = sys.argv[1:]
 model = model or "?"
 def load(p):
@@ -1110,6 +1189,7 @@ total = 0.0
 for p in glob.glob(f"{state}/runs/run-*.usage.json"): total += load(p).get("cost", 0) or 0
 rep = load(f"{state}/report.json")
 meaning = {"0": "ok", "3": "DISALLOWED MODEL: discard the run", "4": "NO VALID REPORT", "124": "TIMED OUT",
+           "6": "CLAIMED DONE, PROOFS FAIL",
            "5": "OVER BUDGET: stopped at ORCHESTRA_MAX_COST", "130": "INTERRUPTED",
            "-": ""}.get(rc, "harness failed: read the run's .err file")
 took = ""
@@ -1125,6 +1205,20 @@ if rep:
           f" · {len(rep.get('out_of_scope_needed') or [])} outside scope")
     for q in blocking: print(f"   BLOCKING  {q}")
     for q in assumed: print(f"   assumed   {q}")
+    res = load(f"{state}/runs/run-{n}.result.json")
+    if res.get("proofs_failed"):
+        print("   PROOFS    the report claimed done and the spec's own proof commands FAIL on this worktree."
+              " Read .orchestra/proofs/ and send feedback naming the failing case - do not land it")
+    # Derived from the recorded trees, not the environment, so `summary` and a re-printed card show it too.
+    if n and int(n) > 1:
+        prev = load(f"{state}/runs/run-{int(n)-1}.result.json").get("tree")
+        this = res.get("tree")
+        if prev and this and prev == this:
+            print(f"   NO PROGRESS the worktree is identical to run {int(n)-1}: this round changed nothing."
+                  " Finish it yourself or change the approach - another round of the same will not fix it")
+    if run.get("truncations"):
+        print(f"   truncated {run['truncations']} turn(s) hit the output limit: work in them was lost."
+              " Prefer a smaller task or a different approach over another round of the same")
 else:
     # No report: say what the log does know, and which case this is. A run that exited is not a run that died.
     res = load(f"{state}/runs/run-{n}.result.json")
