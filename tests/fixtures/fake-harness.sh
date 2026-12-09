@@ -29,5 +29,10 @@ harness_argv() {
     if [ "$7" = 1 ]; then echo "{\"type\":\"agent_end\"}"; sleep 2; fi' fake "$task" "${FAKE_MODEL:?}" "${FAKE_REPORT:-valid}" "${ORCHESTRA_KEY_ENV:-}" "$(printf %s "${FAKE_SECRET:-}" | sha256sum | cut -d" " -f1)" "${FAKE_COMPACT:-0}" "${FAKE_END:-0}")
 }
 # Event parsing is the real pi adapter's, so these tests cover it too.
-harness_models_used() { (. "$ORCHESTRA_TEST_ROOT/lib/harness/pi.sh"; harness_models_used "$1"); }
+# FAKE_NO_MODEL=1: a harness that answers but reports no model list. The allowlist must refuse it, not pass by silence
+# (issue #78). This runs outside the sandbox, so it can read the environment directly.
+harness_models_used() {
+  [ "${FAKE_NO_MODEL:-0}" = 1 ] && return 0
+  (. "$ORCHESTRA_TEST_ROOT/lib/harness/pi.sh"; harness_models_used "$1")
+}
 harness_usage() { (. "$ORCHESTRA_TEST_ROOT/lib/harness/pi.sh"; harness_usage "$1"); }
