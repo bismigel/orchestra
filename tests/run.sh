@@ -71,6 +71,11 @@ main() {
     has "[$sb] cost summary" 'task total: \$0.0010'
     has "[$sb] the card names the model that answered" " · fake/worker-1 · 1 responses"
     expect_rc 3 "[$sb] a disallowed model fails the run" env FAKE_MODEL=fake/expensive "$W" run "model-$sb" --spec spec.md
+    # A harness that answers but names no model cannot be checked: an empty list iterates zero times, so the allowlist
+    # used to pass by silence (issue #78). It must refuse, and say why.
+    expect_rc 3 "[$sb] a harness reporting no model is refused, not passed" env FAKE_MODEL=fake/expensive FAKE_NO_MODEL=1 "$W" run "nomodel-$sb" --spec spec.md
+    has "[$sb] the refusal names the reason" "reported no answering model"
+    expect_rc 3 "[$sb] no model reported is refused even when the report is valid" env FAKE_MODEL=fake/worker-1 FAKE_NO_MODEL=1 "$W" run "nomodel2-$sb" --spec spec.md
     # The checklist is built by the wrapper, not by the model: it must exist even though the fake harness never
     # reads the prompt, and it must end with the step that gets lost.
     local cl; cl="$(dirname "$repo")/demo-worktrees/ok-$sb/.orchestra/checklist.md"

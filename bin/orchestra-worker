@@ -408,8 +408,21 @@ print(t)' "$tpl")
   for m in $used; do model_allowed "$m" || bad="$bad $m"; done
   harness_usage "$out.jsonl" > "$out.usage.json" || echo '{}' > "$out.usage.json"
 
+  # A harness that answered but named no model cannot be checked, and an empty list iterates zero times: the allowlist
+  # would pass by silence (issue #78). Refuse instead. A run with no responses at all keeps its own exit - it died or
+  # timed out, and that is not a model-policy question.
+  local responses=""
+  responses=$(python3 -I -c 'import json,sys
+try: print(int(json.load(open(sys.argv[1])).get("responses", 0) or 0))
+except Exception: print(0)' "$out.usage.json" 2>/dev/null) || responses=0
+  if [ -z "$used" ] && [ "${responses:-0}" -gt 0 ]; then
+    log "MODEL POLICY: the harness reported no answering model ($responses responses); the allowlist cannot be enforced"
+    rc=3
+  fi
+
   local missing=""
   if [ -n "$bad" ]; then log "MODEL POLICY: model(s) not allowed answered:$bad"; rc=3
+  elif [ "$rc" = 3 ]; then :   # the no-model refusal above already decided it
   elif ! check_report "$state/report.json" "$task"; then [ "$rc" = 0 ] && rc=4; missing=1
   fi
   # A run that exited without a report never crossed the death line: it is `finished, report missing`, not `died`. The
