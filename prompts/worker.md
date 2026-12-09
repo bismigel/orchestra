@@ -8,6 +8,10 @@ any contributing or workflow docs they point to, then the task spec and the code
 override this prompt. Batch independent file reads in parallel with the `read` tool in one turn instead of sequential
 shell `cat`/`sed` calls.
 
+`.orchestra/` holds run state (`runs/`, `spec.md`, `report.json`) next to your worktree. A lint, size
+check or secrets scan that walks the tree MUST prune `.orchestra` - it is excluded from git but it is still
+on disk. (The sandbox HOME, and with it any module cache, lives outside the worktree as of 0.10.)
+
 Task context: `.orchestra/context.md` (when present) bundles the hard rules, cited decisions, lessons and scout
 findings for this task — read it with the spec; the repository's rules still override.
 

@@ -290,9 +290,18 @@ cmd_run() {
     case "$spec" in "$wt"/*) spec=${spec#"$wt"/} ;; esac
   fi
 
+  # The sandbox HOME must live OUTSIDE the worktree. A run fills it with caches - the shared Go module
+  # cache, node_modules, .cache - and any tree-walking lint in the repository then counts generated files
+  # as source: measured 2026-12-09, 5 314-line protobuf fixtures under <worktree>/.orchestra/home/go/pkg/mod
+  # failed easyshortlist's check-size.sh twice, and every repo with a size/secrets/licence lint pays the
+  # same tax once. Run state (runs/, spec.md, proofs) stays in the worktree because land and review read it
+  # there, so a lint must still prune `.orchestra` - prompts/worker.md says so.
   local state="$wt/.orchestra"
   ORCHESTRA_LAST_STATE=$state   # the fallback in main() releases this claim before re-execing
-  mkdir -p "$state/sessions" "$state/runs" "$state/home"
+  # `$state/home` stays: scout writes its state.md there and the freshness check binds it. What moves out
+  # of the worktree is the *run* HOME, which is the one that fills with caches.
+  local sbox_home; sbox_home=$(sandbox_home "$repo" "$task")
+  mkdir -p "$state/sessions" "$state/runs" "$state/home" "$sbox_home"
   if [ -n "$prompt_spec" ]; then
     # An ad-hoc prompt becomes a minimal spec in the worktree, so a run needs no task-board file.
     local prompt_title
@@ -349,7 +358,7 @@ print(t)' "$tpl")
 
   local -a hargv; harness_argv hargv "$task" "$state" "$prompt"
   egress_plan "$dry"
-  local -a sandbox; build_sandbox sandbox "$wt" "$gitdir" "$common" "$state" "$devenv"
+  local -a sandbox; build_sandbox sandbox "$wt" "$gitdir" "$common" "$state" "$devenv" "$sbox_home"
 
   if [ "$dry" = 1 ]; then
     DRY_RUN=1
@@ -845,8 +854,16 @@ model_allowed() {
 
 # Sandbox (Linux, bubblewrap): the worker sees its worktree read-write, the repo's git objects read-only, system
 # directories read-only and a scratch home. Nothing else from your home: no keys, no cloud config, no ssh.
+# A per-task HOME outside the worktree, under the cache directory (override: ORCHESTRA_SANDBOX_HOME).
+# Per task rather than shared, so two concurrent runs cannot collide in it; the cost is that a fresh task
+# re-downloads its Go modules, which is exactly what the per-worktree directory did before this.
+sandbox_home() { # sandbox_home <repo> <task>
+  local base=${ORCHESTRA_SANDBOX_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/orchestra/sandbox-home}
+  printf '%s/%s-%s' "$base" "$(basename "$1")" "$2"
+}
+
 build_sandbox() {
-  local -n _sb=$1; local wt=$2 gitdir=$3 common=$4 state=$5 devenv=$6
+  local -n _sb=$1; local wt=$2 gitdir=$3 common=$4 state=$5 devenv=$6 home_src=${7:-}
   case "$ORCHESTRA_SANDBOX" in
     none)
       [ "${ORCHESTRA_ALLOW_UNSANDBOXED:-}" = 1 ] || die "ORCHESTRA_SANDBOX=none needs ORCHESTRA_ALLOW_UNSANDBOXED=1"
@@ -874,9 +891,9 @@ build_sandbox() {
   done
   if [ "${SCOUT:-}" = 1 ]; then
     # Scout: the checkout and all of git read-only; writable are only its home and its own state directory.
-    _sb+=(--ro-bind "$wt" "$wt" --ro-bind "$common" "$common" --bind "$state" "$state" --bind "$state/home" "$home")
+    _sb+=(--ro-bind "$wt" "$wt" --ro-bind "$common" "$common" --bind "$state" "$state" --bind "${home_src:-$state/home}" "$home")
   else
-    _sb+=(--bind "$state/home" "$home" --bind "$wt" "$wt" --ro-bind "$common" "$common" --bind "$gitdir" "$gitdir")
+    _sb+=(--bind "${home_src:-$state/home}" "$home" --bind "$wt" "$wt" --ro-bind "$common" "$common" --bind "$gitdir" "$gitdir")
   fi
   local pair src dst ro_binds="$ORCHESTRA_RO_BINDS"
   for pair in $ro_binds; do src=${pair%%:*}; dst=${pair#*:}; src=${src/#\~/$HOME}; dst=${dst/#\~/$home}
