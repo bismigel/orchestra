@@ -1,6 +1,20 @@
 # Changelog
 
 ## 0.8.0 (unreleased)
+- **A run's state survives its context.** Two real runs on one lane in one evening: a 4-file task made 91 tool calls,
+  compacted 8 times, wrote nothing and died; another wrote every file, compacted 14 times and never wrote the report
+  (`report.json` appears 19 times in its log, so it knew). The instruction survived in the prompt and not in the run.
+  Three changes, one principle — the durable parts are produced by code, and context pressure is visible:
+  - `.orchestra/checklist.md` is built by the wrapper from the spec's acceptance items before the harness starts
+    (`lib/checklist.py`), ending with the report step. Asking the model to create it has the same weakness as asking it
+    to write the report. The prompt now says to tick it and to re-read it after any compaction. A re-run never overwrites
+    it: the previous ticks are evidence.
+  - Compactions are counted and reported live (`compaction_start`, which pi already forwards in `--mode json`): the
+    progress line says `context compacted (3, overflow)`, the done line and `usage.json` carry the count, and an
+    `overflow` speaks even with `ORCHESTRA_PROGRESS=0`. `threshold` and `overflow` are kept apart.
+  - A run that exited without a report is **finished, not died**: `result.json` gets `report_missing: true` with the
+    facts the log already holds (tool calls, files touched, compactions, last action) and never a guessed status, and the
+    card says so and points at the checklist.
 - **The profile, the lane and the fallback reach the harnesses.** Until now all three existed only in
   `orchestra-worker`: a pi-driven run could not name a model at all (it could only inherit `ORCHESTRA_MODEL_PROFILE`),
   and neither `/orchestra` command showed a lane. `orchestra_run` and `orchestra_scout` take an optional `profile`

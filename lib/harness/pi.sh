@@ -34,10 +34,15 @@ PY
 harness_usage() {
   python3 -I - "$1" <<'PY'
 import json, sys
-t = {"responses": 0, "input": 0, "output": 0, "cache_read": 0, "reasoning": 0, "cost": 0.0}
+t = {"responses": 0, "input": 0, "output": 0, "cache_read": 0, "reasoning": 0, "cost": 0.0,
+     "compactions": 0, "compaction_reasons": []}
 for line in open(sys.argv[1], errors="replace"):
     try: e = json.loads(line)
     except ValueError: continue
+    if e.get("type") == "compaction_start":
+        t["compactions"] += 1
+        t["compaction_reasons"].append(str(e.get("reason") or "?"))
+        continue
     m = e.get("message")
     if e.get("type") != "message_end" or not isinstance(m, dict) or m.get("role") != "assistant": continue
     u = m.get("usage") or {}
