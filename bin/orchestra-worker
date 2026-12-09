@@ -697,6 +697,9 @@ for f in sys.argv[3:]:
         "last_action": snap.get("last_action", ""),
         "quiet_seconds": max(0, now - int(snap["last_activity"])) if snap.get("last_activity") else None,
         "files_touched": snap.get("files_touched", []),
+        # Context pressure, live: the reader already counts it, and a run climbing towards overflow is the one that
+        # stops writing. Every harness's orchestrator reads `status`, so this is where the signal belongs.
+        "compactions": snap.get("compactions"),
     })
 rows.sort(key=lambda r: (r["state"] != "running", r["task"]))
 
@@ -739,6 +742,8 @@ for r in rows:
     q = r.get("quiet_seconds")
     if r["state"] == "running" and q is not None and q >= 120:
         now_s = "quiet %s · %s" % (dur(q), now_s)   # no event for a while: thinking, a long command, or stuck
+    if r.get("compactions"):
+        now_s = "%s · %d compactions" % (now_s, r["compactions"])
     if r["state"] == "stale":
         now_s = "process gone"
     print("%-8s %-8s %-8s %-4s %5s %7s  %s" % (task, r["state"], dur(r["elapsed_seconds"]), r["run"] or "",

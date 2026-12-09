@@ -89,6 +89,16 @@ quietly still going. For a live run it also shows tool calls, cost so far and wh
 every two seconds with each worker's last actions, for a person to keep open in a terminal. `--json` feeds editor
 widgets ([examples/pi/workers.ts](../examples/pi/workers.ts)).
 
+### Context pressure, while it runs
+A cheap model's context is a budget, and spending it is visible: the progress output says
+`T81 00:12 ⟳ context compacted (2, overflow) - the model hit its context limit`. `threshold` is the routine
+auto-compaction; `overflow` means the model hit the wall, and it is printed even with `ORCHESTRA_PROGRESS=0`.
+The count is on the done line and in `usage.json` (`compactions`, `compaction_reasons`). Repeated overflows predict
+the failure this exists for: a real 4-file task made 68 tool calls, compacted 14 times, wrote every file and never
+wrote the report. When you see that climbing, the answer is a smaller task or a tighter context bundle
+(`.orchestra/context.md`), not a longer timeout. `orchestra-task lint` warns about it before the run: L12 counts
+`Owns` (never `Touches`) and says a task over three paths is likely two tasks.
+
 ## Before a batch
 `orchestra-worker doctor --probe` makes one real turn per model — the profile's and its fallback's — and fails if the
 provider answers with a different model or refuses it. That is the case a run cannot tell apart from a bad lane: a
@@ -109,6 +119,14 @@ the decision — including a blocked eviction — without touching the GPU.
 ## Reviewing a finished run
 Exit codes: `0` ran and reported · `3` a disallowed model answered: discard the run · `4` no valid report ·
 `124` timed out · other: the harness failed (read `.orchestra/runs/run-N.err`).
+
+**Exit 4 has two cases, and they need different answers.** `finished, no report` means the run exited normally and
+skipped the report: the work is usually in the worktree, and `review` prints the tool calls, files touched, compactions
+and last action it derived from the log, plus `recover: read .orchestra/checklist.md`. That checklist was built from the
+spec's acceptance items *before* the harness started, so it survives the compaction that ate the instruction; read it,
+look at the diff, and send `--feedback` for what is left rather than re-running the whole task. `no valid report` without
+that line means the report was written and is not valid JSON, or the run died — `orchestra-worker status` tells you which.
+Never read a missing report as "the worker did nothing": the artifacts differ, and one `ls` says which case you are in.
 
 If the exit is one a different model could fix (`124`, `4`, a harness error) and `ORCHESTRA_FALLBACK_PROFILE` is set,
 that is the exit of the **first** attempt: the card after it names the attempt it replaced, and the run that matters is

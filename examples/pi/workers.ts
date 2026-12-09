@@ -88,6 +88,9 @@ export default function (pi) {
       const tools = r.tool_calls != null ? `${r.tool_calls} tools` : "";
       const cost = r.cost != null ? `$${r.cost.toFixed(3)}` : "";
       let now = r.last_action || "";
+      // Context pressure: a run climbing towards overflow is the one that stops writing (68 tool calls, 14
+      // compactions, every file written, no report). Absent on older orchestra: shown as nothing, not as zero.
+      if (r.compactions) now = ctx.ui.theme.fg("warning", `${r.compactions} compact`) + (now ? ` · ${now}` : "");
       if (r.quiet_seconds != null && r.quiet_seconds >= 120) now = ctx.ui.theme.fg("warning", `quiet ${dur(r.quiet_seconds)}`) + (now ? ` · ${now}` : "");
       lines.push(`  ${task.padEnd(8)} ${dur(r.elapsed_seconds).padStart(7)}  ${tools.padStart(9)} ${cost.padStart(7)}  ${now.slice(0, 70)}`);
     }

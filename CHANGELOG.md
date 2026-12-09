@@ -1,6 +1,12 @@
 # Changelog
 
 ## 0.8.0 (unreleased)
+- **The same signals reach every harness.** `review` (and the artifact, and pi's `orchestra_review`) now name exit 4's two
+  cases: `finished, no report` prints the tool calls, files touched, compactions and last action derived from the log, and
+  points at `.orchestra/checklist.md`; an invalid report keeps its own wording. `status` and the pi widget carry live
+  `compactions`, so context pressure is visible while a run is going, not only on its card. The shared skill (Claude Code
+  and agy) and the orchestrator guide teach the same three things: the file-count budget, the compaction signal, and that
+  a missing report is never evidence that nothing was done.
 - **A run's state survives its context.** Two real runs on one lane in one evening: a 4-file task made 91 tool calls,
   compacted 8 times, wrote nothing and died; another wrote every file, compacted 14 times and never wrote the report
   (`report.json` appears 19 times in its log, so it knew). The instruction survived in the prompt and not in the run.

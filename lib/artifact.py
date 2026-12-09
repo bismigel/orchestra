@@ -28,6 +28,7 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import task_lint  # noqa: E402  (same directory; imported, never edited)
+from review import exit_meaning  # noqa: E402  (one classification, so the card, review and the artifact cannot drift)
 
 DIFF_CAP = 250 * 1024
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
@@ -143,7 +144,7 @@ def read_run(state):
         latest = {
             "n": n,
             "exit": exit_code,
-            "meaning": EXIT_MEANING.get(exit_code, "harness failed") if exit_code is not None else "",
+            "meaning": exit_meaning(exit_code, result) if exit_code is not None else "",
             "secs": int_or_none(result.get("secs")) if isinstance(result, dict) else None,
             "responses": int_or_none(usage.get("responses")) or 0,
             "cost": number(usage.get("cost")),
