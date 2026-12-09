@@ -62,6 +62,25 @@ for sig in TERM INT; do
   sleep 0.5; alive "$(cat "$WT/$t/.orchestra/loop.pid" 2>/dev/null)" && bad "SIG$sig: worker survived" || ok "SIG$sig: worker stopped"
   [ ! -f "$WT/$t/.orchestra/run.json" ] && ok "SIG$sig: run state removed" || bad "SIG$sig: run.json left behind"
 done
+# 5. ORCHESTRA_MAX_CALLS: the cap that works on a FREE lane. Every local run costs $0.0000, so the cost cap can never
+# trip there and a looping worker runs to the timeout. Same kill path, same exit 5; the card names which cap fired.
+( cd "$TMP/repo" && ORCHESTRA_MAX_CALLS=abc "$W" run C1 --spec spec.md ) > "$TMP/out" 2>&1; rc=$?
+[ "$rc" = 2 ] && grep -q "whole number of tool calls" "$TMP/out" && ok "a malformed call cap is refused" || bad "malformed call cap: rc $rc"
+( cd "$TMP/repo" && ORCHESTRA_MAX_CALLS=0 "$W" run C2 --spec spec.md ) > "$TMP/out" 2>&1; rc=$?
+[ "$rc" = 2 ] && ok "a zero call cap is refused (unset it for no cap)" || bad "zero call cap: rc $rc"
+t0=$SECONDS
+( cd "$TMP/repo" && LOOP_CALLS=1 ORCHESTRA_MAX_CALLS=2 ORCHESTRA_MAX_COST=5 "$W" run C3 --spec spec.md ) > "$TMP/out" 2>&1; rc=$?
+[ "$rc" = 5 ] && ok "over the call limit exits 5" || { bad "call cap: rc $rc"; sed 's/^/     /' "$TMP/out" | tail -5; }
+[ $((SECONDS - t0)) -lt 20 ] && ok "stopped well before the timeout" || bad "call cap took $((SECONDS - t0))s"
+grep -q "over call limit: 3 > 2" "$TMP/out" && ok "progress says why it stopped" || bad "no over-call-limit line"
+grep -q "OVER CALL LIMIT: stopped at ORCHESTRA_MAX_CALLS" "$TMP/out" && ok "the card names the CALL cap, not the cost cap" || bad "card names the wrong cap"
+sleep 0.5; alive "$(cat "$WT/C3/.orchestra/loop.pid" 2>/dev/null)" && bad "the worker survived the call cap" || ok "the call cap kills the worker for real"
+# The cost cap still names itself, so the two are distinguishable on the card.
+( cd "$TMP/repo" && ORCHESTRA_MAX_COST=0.05 "$W" run C4 --spec spec.md ) > "$TMP/out" 2>&1
+grep -q "OVER BUDGET: stopped at ORCHESTRA_MAX_COST" "$TMP/out" && ok "the cost cap still names itself" || bad "cost cap card wording changed"
+# With progress off, the call cap still enforces and still speaks.
+( cd "$TMP/repo" && LOOP_CALLS=1 ORCHESTRA_PROGRESS=0 ORCHESTRA_MAX_CALLS=2 ORCHESTRA_MAX_COST=5 "$W" run C5 --spec spec.md ) > "$TMP/out" 2>&1; rc=$?
+[ "$rc" = 5 ] && grep -q "over call limit" "$TMP/out" && ok "the call cap enforces and speaks with progress off" || bad "quiet call cap: rc $rc"
 
 echo "budget: $pass passed, $fail failed"
 [ "$fail" = 0 ]

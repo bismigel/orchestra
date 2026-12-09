@@ -199,12 +199,13 @@ def _alive(pid):
 
 class Follower:
     def __init__(self, path, task, start, heartbeat, poll, max_cost=0.0, kill_pid=0, flag="", quiet=False,
-                 parent=0):
+                 parent=0, max_calls=0):
         # The process this reader belongs to. Explicit beats getppid(): an orphan is reparented to the nearest
         # subreaper (systemd --user, herdr, a container init), so comparing getppid() with a value captured at
         # startup can compare the subreaper with itself and never fire.
         self.parent = parent or os.getppid()
         self.max_cost = max_cost      # 0: no cap
+        self.max_calls = max_calls    # 0: no cap. The cap that works on a FREE lane: cost is always 0 there.
         self.kill_pid = kill_pid      # the run's process, stopped when the cap is passed
         self.flag = flag              # written when the cap stopped the run, so the run can say why
         self.quiet = quiet            # cap only, no progress lines (ORCHESTRA_PROGRESS=0)
@@ -249,6 +250,7 @@ class Follower:
             tool, target = action(event, self.cwd)
             self.calls += 1
             self.emit(f"{self.task} {self.elapsed()} #{self.calls} {tool:<5} {target}".rstrip())
+            self.check_calls()
             now = time.time()
             self.last_tool = now
             self.last_beat = now
@@ -279,6 +281,33 @@ class Follower:
                     pass
                 self.check_budget()
 
+    def check_calls(self):
+        """Stop a looping worker by tool calls. ORCHESTRA_MAX_COST cannot fire on a local lane: every run there costs
+        $0.0000, so `cost <= max_cost` is always true and the only backstop is the timeout. Claude Code's headless
+        runs take a turn limit for the same reason; this is that guard, on the same kill path as the cost cap."""
+        if self.tripped or self.max_calls <= 0 or self.calls <= self.max_calls:
+            return
+        self.tripped = True
+        self.emit(f"{self.task} {self.elapsed()} \u25a0 over call limit: {self.calls} > {self.max_calls}, stopping the run",
+                  always=True)
+        self.write_flag(f"calls {self.calls} {self.max_calls}\n")
+        self.stop_run()
+
+    def write_flag(self, text):
+        if self.flag:
+            try:
+                with open(self.flag, "w", encoding="utf-8") as f:
+                    f.write(text)
+            except OSError:
+                pass
+
+    def stop_run(self):
+        if self.kill_pid > 0:
+            try:
+                os.kill(self.kill_pid, signal.SIGTERM)
+            except OSError:
+                pass
+
     def check_budget(self):
         """Stop the run once its cost passes the cap: a looping worker cannot spend more than you allowed."""
         if self.tripped or self.max_cost <= 0 or self.cost <= self.max_cost:
@@ -286,17 +315,8 @@ class Follower:
         self.tripped = True
         self.emit(f"{self.task} {self.elapsed()} ■ over budget: ${self.cost:.4f} > ${self.max_cost:.4f}, stopping the run",
                   always=True)
-        if self.flag:
-            try:
-                with open(self.flag, "w", encoding="utf-8") as f:
-                    f.write(f"{self.cost:.6f} {self.max_cost:.6f}\n")
-            except OSError:
-                pass
-        if self.kill_pid > 0:
-            try:
-                os.kill(self.kill_pid, signal.SIGTERM)
-            except OSError:
-                pass
+        self.write_flag(f"cost {self.cost:.6f} {self.max_cost:.6f}\n")
+        self.stop_run()
 
     def drain(self, events):
         chunk = events.read()
@@ -365,6 +385,8 @@ def build_parser():
     follow.add_argument("--poll", type=float, default=0.5)
     follow.add_argument("--max-cost", type=float, default=0.0)
     follow.add_argument("--kill", type=int, default=0)
+    follow.add_argument("--max-calls", type=int, default=0,
+                        help="stop the run after this many tool calls (the cap that works on a free local lane)")
     follow.add_argument("--parent", type=int, default=0,
                         help="the process this reader belongs to: exit when it is gone (default: our parent)")
     follow.add_argument("--flag", default="")
@@ -386,7 +408,7 @@ def main(argv=None):
     if args.command == "tail":
         return cmd_tail(args.events, args.lines)
     follower = Follower(args.events, args.task, args.start, args.heartbeat, args.poll,
-                        args.max_cost, args.kill, args.flag, args.quiet, args.parent)
+                        args.max_cost, args.kill, args.flag, args.quiet, args.parent, args.max_calls)
     return follower.run()
 
 

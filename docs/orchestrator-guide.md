@@ -74,6 +74,11 @@ session and report), or **the worktree is stale**: the spec changed on the base 
 worktree already has work, so the worker would read the old spec. Rebase it, or pass `--allow-stale` when the old
 spec is what you want. A worktree with no work yet is simply rebased.
 
+**Call limit.** `ORCHESTRA_MAX_CALLS=60` stops a run after that many tool calls: exit 5, same kill path. **This is the
+cap that works on a free lane** — every local run costs `$0.0000`, so `ORCHESTRA_MAX_COST` can never trip there and a
+looping worker would run to the timeout. The card names which cap fired (`OVER CALL LIMIT` vs `OVER BUDGET`). Claude
+Code's headless runs take a turn limit for the same reason.
+
 **Budget.** `ORCHESTRA_MAX_COST=0.50` (dollars per run) stops a run whose responses add up to more: exit 5, and the
 card says `OVER BUDGET`. It is the guard against a looping worker; the timeout only bounds time. Stopping
 `orchestra-worker` itself (Ctrl-C, or your agent stopping the background command) stops the worker too (exit 130) —
