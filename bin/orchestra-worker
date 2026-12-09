@@ -375,9 +375,10 @@ print(t)' "$tpl")
     [ -n "$key" ] || die "no API key: set ORCHESTRA_KEY_CMD or export $ORCHESTRA_KEY_ENV"
   fi
 
-  log "task $task run $n: harness $ORCHESTRA_HARNESS, model $ORCHESTRA_MODEL, profile $ORCHESTRA_PROFILE, thinking $ORCHESTRA_THINKING, timeout $ORCHESTRA_TIMEOUT${ORCHESTRA_MAX_COST:+, max cost \$$ORCHESTRA_MAX_COST}${ORCHESTRA_FALLBACK_FROM:+ (fallback from $ORCHESTRA_FALLBACK_FROM after exit ${ORCHESTRA_FALLBACK_EXIT:-?})}"
+  log "task $task run $n: harness $ORCHESTRA_HARNESS, model $ORCHESTRA_MODEL, profile $ORCHESTRA_PROFILE, thinking $ORCHESTRA_THINKING, timeout $ORCHESTRA_TIMEOUT${ORCHESTRA_MAX_COST:+, max cost \$$ORCHESTRA_MAX_COST}${ORCHESTRA_MAX_CALLS:+, max calls $ORCHESTRA_MAX_CALLS}${ORCHESTRA_FALLBACK_FROM:+ (fallback from $ORCHESTRA_FALLBACK_FROM after exit ${ORCHESTRA_FALLBACK_EXIT:-?})}"
   local progress; progress=$(progress_script "$harness_file")
   check_budget_setup "$progress"
+  check_calls_setup "$progress"
   write_run_state "$state" "$task" "$n" "$wt" "$ORCHESTRA_MODEL" "$ORCHESTRA_HARNESS" "$out.jsonl" "$progress"
   # The run's durable state is built here, not by the model: an instruction to "write a checklist" can be compacted away
   # before it is carried out, exactly like the instruction to write the report. Never fatal - it is an aid, and a run
@@ -585,6 +586,16 @@ check_budget_setup() {
   [ -n "$1" ] || die "ORCHESTRA_MAX_COST needs a harness progress reader (lib/harness/<harness>_progress.py)"
 }
 
+# check_calls_setup <progress-reader>: ORCHESTRA_MAX_CALLS is the cap that works on a free lane. Every local run costs
+# $0.0000, so ORCHESTRA_MAX_COST can never trip there and a looping worker runs to the timeout.
+check_calls_setup() {
+  local cap=${ORCHESTRA_MAX_CALLS:-}
+  [ -n "$cap" ] || return 0
+  [[ $cap =~ ^[0-9]+$ ]] || die "ORCHESTRA_MAX_CALLS must be a whole number of tool calls, like 60 (got '$cap')"
+  [ "$cap" -gt 0 ] || die "ORCHESTRA_MAX_CALLS must be positive (0 means no cap: unset it instead)"
+  [ -n "$1" ] || die "ORCHESTRA_MAX_CALLS needs a harness progress reader (lib/harness/<harness>_progress.py)"
+}
+
 # launch_worker <label> <out> <progress-reader> <timeout>: run the sandboxed harness (the caller's sandbox, hargv and
 # key) with the timeout, live progress and the budget cap. Sets LAUNCH_RC. The worker runs in the background so
 # the budget watcher can stop it; Ctrl-C stops it too (a background job ignores SIGINT on its own).
@@ -618,9 +629,9 @@ launch_worker() {
   trap launch_interrupted INT TERM
   # Live progress: one line per tool call on stderr, so a background run's output shows what the worker is doing.
   # It only reads the event log; it never talks to the worker. ORCHESTRA_PROGRESS=0 turns the lines off.
-  if [ -n "$progress" ] && { [ "${ORCHESTRA_PROGRESS:-1}" != 0 ] || [ "$cap" != 0 ]; }; then
+  if [ -n "$progress" ] && { [ "${ORCHESTRA_PROGRESS:-1}" != 0 ] || [ "$cap" != 0 ] || [ "${ORCHESTRA_MAX_CALLS:-0}" != 0 ]; }; then
     local -a fargs=(follow "$out.jsonl" --task "$label" --start "$(date +%s)" --max-cost "$cap" --kill "$ORCH_TPID"
-                    --flag "$out.overbudget" --parent "$$")
+                    --flag "$out.overbudget" --parent "$$" --max-calls "${ORCHESTRA_MAX_CALLS:-0}")
     [ "${ORCHESTRA_PROGRESS:-1}" != 0 ] || fargs+=(--quiet)
     python3 -I "$progress" "${fargs[@]}" >&2 & follower=$!; ORCH_FOLLOWER=$follower
   fi
@@ -1192,6 +1203,14 @@ meaning = {"0": "ok", "3": "DISALLOWED MODEL: discard the run", "4": "NO VALID R
            "6": "CLAIMED DONE, PROOFS FAIL",
            "5": "OVER BUDGET: stopped at ORCHESTRA_MAX_COST", "130": "INTERRUPTED",
            "-": ""}.get(rc, "harness failed: read the run's .err file")
+if rc == "5":
+    # The flag says which cap fired: cost, or tool calls (the one that works on a free lane).
+    try:
+        kind = open(f"{state}/runs/run-{n}.overbudget").read().split()[0]
+    except (OSError, IndexError):
+        kind = "cost"
+    meaning = ("OVER CALL LIMIT: stopped at ORCHESTRA_MAX_CALLS" if kind == "calls"
+               else "OVER BUDGET: stopped at ORCHESTRA_MAX_COST")
 took = ""
 if secs:
     m, s_ = divmod(int(secs), 60); took = f" · {m}m{s_:02d}s" if m else f" · {s_}s"
@@ -2019,6 +2038,7 @@ print(t)' "$here/prompts/scout.md")
   log "scout $task: read-only, model $ORCHESTRA_MODEL, timeout ${ORCHESTRA_SCOUT_TIMEOUT:-15m}${ORCHESTRA_FALLBACK_FROM:+ (fallback from $ORCHESTRA_FALLBACK_FROM after exit ${ORCHESTRA_FALLBACK_EXIT:-?})}"
   local progress; progress=$(progress_script "$harness_file")
   check_budget_setup "$progress"
+  check_calls_setup "$progress"
   guard_running "$state" "scout $task"
   write_run_state "$state" "$task" "$n" "$repo" "$ORCHESTRA_MODEL" "$ORCHESTRA_HARNESS" "$out.jsonl" "$progress" scout
   herdr_watch_pane "$here" "$repo" "$task"

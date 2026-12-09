@@ -1,6 +1,9 @@
 # Changelog
 
 ## 0.8.0 (unreleased)
+- **`ORCHESTRA_MAX_CALLS`** stops a run after N tool calls (exit 5, the same kill path as the cost cap). Adapted from
+  Claude Code's headless turn limit, for a reason specific to this estate: **every local lane costs `$0.0000`**, so
+  `ORCHESTRA_MAX_COST` can never trip there and a looping worker ran to the timeout. The card names which cap fired.
 - **A claim is tested, not taken** (from [GVS5H](https://arxiv.org/abs/2608.26480), whose ledger-based self-orchestration
   takes a locally served Qwen3.8-27B from 66.8% to 92.4% on LiveCodeBench Hard):
   - `status: done` with a failing check or an unmet acceptance item in the same report is refused (exit 4).
