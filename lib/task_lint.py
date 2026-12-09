@@ -203,6 +203,36 @@ def main(argv):
             elif fm.get("status") == "ready" and d not in done:
                 warns.append(f"L10 ready but {d} is not done yet (fine only if it is chained on purpose)")
 
+        # L12: a task's file count is a context budget, not a style preference. A cheap model that must read four unrelated
+        # areas before it may write compacts its context away and stops writing (a real 4-file task: 68 tool calls, 14
+        # compactions, every file written, no report). A WARNING, not an error: measured here, a first-try success (T26)
+        # owned four paths, so the count is evidence of risk, not proof of it - and a lint that blocks honest tasks is a
+        # lint people learn to skip. Touches is deliberately not counted: docs and tests inflate every honest task.
+        own_paths = [p for p, _ in paths_in(sec.get("owns", ""))]
+        if len(own_paths) > 3:
+            warns.append(f"L12 owns {len(own_paths)} paths: a cheap model's context is a budget - this is likely two tasks")
+        elif len(own_paths) > 2:
+            warns.append(f"L12 owns {len(own_paths)} paths: split it if the areas are unrelated")
+        acc_items = [l for l in acc.splitlines() if re.match(r"\s*(?:[-*]|\d+\.)\s+\S", l)]
+        # 12, not 8: a landed task here has 15 acceptance bullets over two paths, so 8 would fire on honest specs.
+        if len(acc_items) > 12 and len(own_paths) > 2:
+            warns.append(f"L12 {len(acc_items)} acceptance bullets over {len(own_paths)} owned paths: a spec that is really three")
+
+        # L12: a task's file count is a context budget, not a style preference. A cheap model that must read four unrelated
+        # areas before it may write compacts its context away and stops writing (a real 4-file task: 68 tool calls, 14
+        # compactions, every file written, no report). A WARNING, not an error: measured here, a first-try success (T26)
+        # owned four paths, so the count is evidence of risk, not proof of it - and a lint that blocks honest tasks is a
+        # lint people learn to skip. Touches is deliberately not counted: docs and tests inflate every honest task.
+        own_paths = [p for p, _ in paths_in(sec.get("owns", ""))]
+        if len(own_paths) > 3:
+            warns.append(f"L12 owns {len(own_paths)} paths: a cheap model's context is a budget - this is likely two tasks")
+        elif len(own_paths) > 2:
+            warns.append(f"L12 owns {len(own_paths)} paths: split it if the areas are unrelated")
+        acc_items = [l for l in acc.splitlines() if re.match(r"\s*(?:[-*]|\d+\.)\s+\S", l)]
+        # 12, not 8: a landed task here has 15 acceptance bullets over two paths, so 8 would fire on honest specs.
+        if len(acc_items) > 12 and len(own_paths) > 2:
+            warns.append(f"L12 {len(acc_items)} acceptance bullets over {len(own_paths)} owned paths: a spec that is really three")
+
         if "out of scope" not in sec:
             errs.append("L11 no 'Out of scope' section")
 
