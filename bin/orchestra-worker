@@ -89,9 +89,9 @@ load_config() {
   # The lane belongs to the profile, and `--lane` is the explicit override. Capture the inherited lane, then clear it
   # for the whole config load, so neither the parent shell nor a profile *default set in the config* can put a lane in
   # front of a profile that names none. Same class of fault as 2026-12-06, not that incident: there a profile that really
-  # does name a lane (flashnext -> coder) met an inherited ORCHESTRA_LANE under a live session. The decision is made AFTER
+  # does name a lane (a coder-lane profile) met an inherited ORCHESTRA_LANE under a live session. The decision is made AFTER
   # the config is sourced, because the profile is usually chosen there
-  # (`ORCHESTRA_MODEL_PROFILE=${ORCHESTRA_MODEL_PROFILE:-flashnext}` is the normal way to set one).
+  # (`ORCHESTRA_MODEL_PROFILE=${ORCHESTRA_MODEL_PROFILE:-xtx}` is the normal way to set one).
   local env_lane=${env_set[ORCHESTRA_LANE]-}
   unset ORCHESTRA_LANE; unset 'env_set[ORCHESTRA_LANE]'
   for f in "${XDG_CONFIG_HOME:-$HOME/.config}/orchestra/config.env" "$repo/.orchestra/config.env"; do
