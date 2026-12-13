@@ -107,27 +107,21 @@ A local reader should not be named by the model it happens to serve: on a host w
 A model or lane swap is then one line in the gateway config and no client change: set and forget. On this estate the
 pool was measured (2026-12-13): least-busy spreads only under load · six sequential requests all took the XTX, six
 concurrent split 3/3 · with the A4500 lane cut, 4/4 still returned 200 from the XTX · 80 routing cases, 0.00%
-misroute, p95 7.1 ms. The pool's two members are different readers today (qwen4 on the XTX, gemma on the A4500), and
-a pooled run records `local-auto`, not the member — the card cannot say which reader wrote a diff. A homogeneous pool
-is the structural fix, not a client one, and "homogeneous" means **at the model level, not the reader level**: the same
-Qwen4-35B-A3B on both hosts, different quants (IQ4R v4 on the XTX, IQ3_XXS on the A4500), so the model policy is
-meaningful and the output is not bit-identical. On the A4500 that means **UD-IQ3_XXS** (a 28.7 GB download), not the
-Q3_K_XL already on disk. Q3_K_XL's 19.4 GB of weights leave ~0.7 GB on the 20.47 GB card, and KV at 126,976 needs ~1.3 GB;
-Q3_K_XL at 64k with q4_0 KV would fit, but the A4500 would then serve half the XTX's context and undo the matching.
-Least-busy cannot be asked for a member either: a caller gets whichever host is free, so with mixed members that is an
-availability choice with a quality consequence, not a routing detail. Screening stays pinned to `local-xtx` for this
-reason — one quant — and if it is ever pooled, the 18-case eval has to run per member. The advertised
-context is a promise the gateway has to keep: both host aliases serve **126,976 per request** (measured 2026-12-13),
-so a lane below that turns a long prompt into a loud refusal mid-run. Output comes out of the same window — declaring
-16k max output leaves about 110k for input. A new alias is
-**two** changes — the gateway config *and* every client key's model allowlist (LiteLLM keeps allowlists in Postgres,
-not git, so no sync does it for you); the symptom otherwise is a model that exists and still 404s.
+misroute, p95 14.1 ms after the swap.
 
-Local runs cost $0, so `ORCHESTRA_MAX_COST` never fires. Bound them with `ORCHESTRA_MAX_CALLS` and
-`ORCHESTRA_TIMEOUT`, and use `doctor --probe` to prove which model actually answered. `--lane <name>` still switches
-a GPU lane before a run; the switch evicts whatever the card held.
+Both members now serve the **same model**: Qwen4-35B-A3B, IQ4R v4 on the XTX and IQ3_XXS on the A4500, 126,976 per
+request on both. That is homogeneous **at the model level, not the reader level** — a different quant is a different
+reader, so the output is not bit-identical; the model policy, however, is meaningful rather than nominal, because no
+member can be a different family. A pooled run still records `local-auto`, so the card cannot say which host answered,
+and least-busy cannot be asked for a member: a caller gets whichever host is free.
 
-### Benchmarking: frontier, cheap, local
+The A4500 swap was not free: IQ3_XXS (28.7 GB) rather than the Q3_K_XL already on disk — 19.36 GB of weights plus
+1.3 GB of KV does not fit 20,470 MiB — the 11.5 GB Engram shard on CPU (`-ot per_layer_token_embd=CPU`), and
+`NVIDIA_VISIBLE_DEVICES=0` (without the pin the pod takes the 6 GB 1660 Super and dies with `cudaMalloc failed`, which
+reads as "model too big" and is actually "wrong card"). Screening stays pinned to `local-xtx` for one quant; pooling it
+would need the 18-case eval per member.
+
+## Benchmarking: frontier, cheap, local
 One spec, several profiles, same base commit — that is the comparison that decides which model a task deserves:
 
 ```
