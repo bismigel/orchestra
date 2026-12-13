@@ -1,12 +1,17 @@
 # A local OpenTelemetry collector for orchestra workers. The worker's pi posts OTLP/JSON to 127.0.0.1:4318; this
 # collector adds the Langfuse credentials, so they never enter the worker sandbox.
 #
-#   LANGFUSE_HOST=https://cloud.langfuse.com \
-#   LANGFUSE_SECRET_KEY=sk-lf-… LANGFUSE_PROJECT_ID=<project id> \
+#   LANGFUSE_HOST=http://langfuse.lan          # or https://cloud.langfuse.com
+#   LANGFUSE_PROJECT_ID=<project id> \
+#   LANGFUSE_AUTH_HEADER="Basic $(printf '%s' "$PK:$SK" | base64 -w0)"   # or "Bearer $SK"
 #   nix run nixpkgs#otelcol-contrib -- --config examples/tracing/collector.yaml
 #
-# Langfuse v4: the secret key is the Bearer token, the project id is a header, and the ingestion-version header is
-# what makes traces appear in real time. OTLP/HTTP only; Langfuse does not accept gRPC.
+# Langfuse v4: the project id is a header and the ingestion-version header is what makes traces appear in real time.
+# The Authorization scheme is build-specific — Bearer <secret> in the current docs, Basic base64(<public>:<secret>) on
+# some builds. Set the whole header so neither is guessed:
+#   LANGFUSE_AUTH_HEADER="Basic $(printf '%s' "$PK:$SK" | base64 -w0)"
+#   LANGFUSE_AUTH_HEADER="Bearer $SK"
+# OTLP/HTTP only; Langfuse does not accept gRPC.
 receivers:
   otlp:
     protocols:
@@ -20,7 +25,7 @@ exporters:
   otlphttp/langfuse:
     endpoint: ${env:LANGFUSE_HOST}/api/public/otel
     headers:
-      Authorization: "Bearer ${env:LANGFUSE_SECRET_KEY}"
+      Authorization: "${env:LANGFUSE_AUTH_HEADER}"
       langfuse-project-id: "${env:LANGFUSE_PROJECT_ID}"
       x-langfuse-ingestion-version: "4"
 
