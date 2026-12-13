@@ -88,6 +88,65 @@ single run (pi: the `profile` parameter on `orchestra_run`, or `/workermodel`).
 - **Proof of a model**: `doctor --probe` makes one real turn per profile (primary and fallback), because a renamed or
   removed model is otherwise invisible — the only proof is *which* model answered.
 
+### Local models
+A local reader should not be named by the model it happens to serve: on a host whose lanes change, scope the alias by
+**host** and let the gateway (and its routing) decide the reader. The estate this was built on uses three:
+
+| profile | model | what it is |
+|---|---|---|
+| `auto` | `malunggay-ai/local-auto` | the gateway router: picks a loaded local reader |
+| `xtx` | `malunggay-ai/local-xtx` | the gaming PC, qwen4 at 65536 ctx |
+| `a4500` | `malunggay-ai/local-a4500` | the A4500, whichever lane is loaded |
+
+A model or lane swap is then one line in the gateway config and no client change: set and forget. A new alias is
+**two** changes — the gateway config *and* every client key's model allowlist (LiteLLM keeps allowlists in Postgres,
+not git, so no sync does it for you); the symptom otherwise is a model that exists and still 404s.
+
+Local runs cost $0, so `ORCHESTRA_MAX_COST` never fires. Bound them with `ORCHESTRA_MAX_CALLS` and
+`ORCHESTRA_TIMEOUT`, and use `doctor --probe` to prove which model actually answered. `--lane <name>` still switches
+a GPU lane before a run; the switch evicts whatever the card held.
+
+### Benchmarking: frontier, cheap, local
+One spec, several profiles, same base commit — that is the comparison that decides which model a task deserves:
+
+```
+examples/bench.sh examples/hello/spec.md deepseek frontier xtx a4500
+BENCH_RUNS=3 examples/bench.sh examples/hello/spec.md deepseek xtx
+```
+
+It prints one row per run: the model that answered, exit, wall time, input/output tokens, responses, compactions and
+cost. Read it as: did it report (exit 0), and how much wall time and context did it take. A local row's cost is $0
+by construction, so cost only separates the cloud tiers. One run is an anecdote; three is a sample.
+
+One measured sample (the bundled `hello` task, one run each, 2026-12-13). **This is an estimate, not a benchmark
+result**: one run per tier, one task, one machine at one moment. Wall time in particular moves with cache warmth and
+who else is on the card; tokens move with the model's own choices. Compare exit codes first — a faster wrong answer is
+not a win.
+
+| profile | model | exit | wall | in | out | responses | cost |
+|---|---|---|---|---|---|---|---|
+| `deepseek` | deepseek-flash | 0 | 179s | 5.7k | 2.9k | 12 | $0.0057 |
+| `frontier` | deepseek-v4-pro | 0 | 29s | 7.9k | 2.3k | 9 | $0.0222 |
+| `xtx` | local-xtx | 0 | 8s | 9.1k | 1.3k | 5 | $0.0000 |
+
+All three finished. In this one sample the local lane was the fastest and free, the frontier spent 4x the cheap
+model's dollars to finish in a sixth of its wall time, and the cheap model took the longest. Read that as an
+indication, not a ranking: a task that needs the stronger reader is not one the local lane can do at any speed, and
+one run cannot separate a model from a cold cache.
+
+The frontier row is a **built-in provider** (`deepseek/deepseek-v4-pro`). Antigravity models such as Gemini 4 Neon come
+from a pi extension, and a worker runs `pi --no-extensions` — so Neon cannot be a worker row without changing the
+worker's contract. Bench it outside the sandbox with the same spec if you want the comparison, and label it as such.
+
+Pin the check when comparing tiers (`BENCH_CHECKS='python3 -m unittest discover -s hello -v'`). Without it a worker
+may run the whole repository gate, and a missing lint tool turns a good task into exit 4 — a difference in the
+environment measured as a difference in the model.
+
+**A CA bundle belongs to the local profile, never to the top of the file.** An internal gateway needs
+`ORCHESTRA_CA_BUNDLE`; a global value replaces the public roots, and every cloud call then fails with
+`unable to get local issuer certificate` while the local lane keeps working — the exact trap this benchmark walked
+into. Put it in `auto` / `xtx` / `a4500`, not beside `ORCHESTRA_HARNESS`.
+
 ## Seeing what is happening
 ```
 $ orchestra-worker status
