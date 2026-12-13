@@ -159,13 +159,18 @@ into. Put it in `auto` / `xtx` / `a4500`, not beside `ORCHESTRA_HARNESS`.
 ## Seeing what is happening
 ```
 $ orchestra-worker status
-TASK     STATE    ELAPSED  RUN  TOOLS    COST  NOW
-T41      running  6m12s    1       38  $0.041  edit internal/web/layout.templ
-T44      running  2m03s    1       11  $0.012  quiet 2m10s · bash go test ./internal/web/ -run Notice
-T39      stale    1h02m    1        -       -  process gone
+TASK     STATE    ELAPSED  RUN  MODEL            TOOLS    COST  NOW
+T41      running  6m12s    1    local-xtx           38  $0.041  edit internal/web/layout.templ
+T44      running  2m03s    1    deepseek-flash      11  $0.012  quiet 2m10s · bash go test ./internal/web/ -run Notice
+T39      stale    1h02m    1    gemma-4-26b          -       -  process gone
 ```
-While a run works it prints one line per tool call and a `quiet for` line after a minute; `watch` redraws the table
-with each worker's last actions; `--json` feeds editor widgets ([examples/pi/workers.ts](examples/pi/workers.ts)).
+The MODEL column is the reader that run actually started with, not the profile's current default — a profile switch
+does not rewrite a run already in flight. While a run works it prints one line per tool call and a `quiet for` line
+after a minute; `watch` redraws the table with each worker's last actions and a legend for `edit` / `diff` / `review` /
+`stop`; `--json` feeds editor widgets ([examples/pi/workers.ts](examples/pi/workers.ts)).
+`orchestra-worker edit <task>` opens the files the run touched in `$ORCHESTRA_EDITOR` / `$VISUAL` / `$EDITOR` (and
+prints them when there is no editor or no terminal); `orchestra-worker stop <task>` sends SIGINT, so the run card still
+prints and the claim is released.
 When a run ends it prints a card: exit meaning, time, **the model that answered**, cost, blocking questions first, the
 next command. `stale` means the process is gone — never wait on a stale run.
 
@@ -203,7 +208,9 @@ carefully — `orchestra-plan` front-loads the decisions, and specs that leave n
 |---|---|
 | `orchestra-worker run <id> --spec <file>` | one worker run (`--feedback <file>` next round, `--prompt "<text>"` ad hoc, `--lane <name>`) |
 | `orchestra-worker scout <id> --spec <draft>` | read-only check of a draft spec against the code (`--state` for a live snapshot) |
-| `orchestra-worker status` / `orchestra-worker watch` | what is running, each worker's action and cost (`--json`, `--prune`) |
+| `orchestra-worker status` / `orchestra-worker watch` | what is running, its model, action and cost (`--json`, `--prune`) |
+| `orchestra-worker edit <id> [file...]` | open the files the run touched in `$ORCHESTRA_EDITOR`/`$VISUAL`/`$EDITOR` (`--all`: the worktree) |
+| `orchestra-worker stop <id>` / `orchestra-worker stop --all` | SIGTERM a running worker; the card still prints and the claim is released |
 | `orchestra-worker review <id>` | one-screen digest of a finished run (`--json`) |
 | `orchestra-worker diff <id>` | the review diff, generated files in the stat only (`--rendered` for `ORCHESTRA_RENDER_CMD`) |
 | `orchestra-worker prove <id>` | the gate and the spec's `proof:` lines, bound to the exact code |

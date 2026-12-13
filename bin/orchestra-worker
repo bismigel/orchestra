@@ -13,7 +13,10 @@
 #                                             a local-branch ORCHESTRA_BASE is moved in place instead of pushed
 #   orchestra-worker status [--json] [--prune] [--worktree <dir>]
 #                                             what is running now, and what died silently (--prune clears those)
-#   orchestra-worker watch [<task-id>]        live view of running workers: what each one is doing right now
+#   orchestra-worker watch [<task-id>]        live view of running workers: model, what each one is doing right now
+#   orchestra-worker edit <task-id> [file...] open the files the run touched in $ORCHESTRA_EDITOR/$VISUAL/$EDITOR
+#                                             (--all: the whole worktree; no editor: print the paths)
+#   orchestra-worker stop <task-id> | --all   SIGTERM a running worker; the run card still prints, its EXIT trap runs
 #   orchestra-worker review <task-id> [--json]  one-screen digest of a finished run: questions, paths, proofs, diff
 #   orchestra-worker scout <task-id> --spec <file> [--state]
 #   orchestra-worker scout <task-id> --prompt "<text>" [--state]
@@ -63,6 +66,8 @@ main() {
     land) cmd_land "$here" "$@" ;;
     status|ps) cmd_status "$here" "$@" ;;
     watch) cmd_watch "$here" "$@" ;;
+    edit) cmd_edit "$here" "$@" ;;
+    stop) cmd_stop "$here" "$@" ;;
     review) cmd_review "$here" "$@" ;;
     artifact) cmd_artifact "$here" "$@" ;;
     board) cmd_board "$here" "$@" ;;
@@ -74,7 +79,7 @@ main() {
     guide|docs) cmd_guide "$here" "$@" ;;
     profile) cmd_profile "$here" "$@" ;;
     -h|--help|help|"") sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; return 0 ;;
-    *) die "unknown command: $cmd (try: run, status, watch, review, scout, decide, prove, land, clean, history, doctor, guide, profile, board)" ;;
+    *) die "unknown command: $cmd (try: run, status, watch, edit, stop, review, scout, decide, prove, land, clean, history, doctor, guide, profile, board)" ;;
   esac
 }
 
@@ -793,7 +798,7 @@ def dur(s):
     if m: return "%dm%02ds" % (m, s)
     return "%ds" % s
 
-print("%-8s %-8s %-8s %-4s %5s %7s  %s" % ("TASK", "STATE", "ELAPSED", "RUN", "TOOLS", "COST", "NOW"))
+print("%-8s %-8s %-8s %-4s %-16s %5s %7s  %s" % ("TASK", "STATE", "ELAPSED", "RUN", "MODEL", "TOOLS", "COST", "NOW"))
 for r in rows:
     task = r["task"] + (" (scout)" if r.get("kind") == "scout" else "")
     cost = "$%.3f" % r["cost"] if r.get("cost") is not None else "-"
@@ -806,14 +811,101 @@ for r in rows:
         now_s = "%s · %d compactions" % (now_s, r["compactions"])
     if r["state"] == "stale":
         now_s = "process gone"
-    print("%-8s %-8s %-8s %-4s %5s %7s  %s" % (task, r["state"], dur(r["elapsed_seconds"]), r["run"] or "",
-          tools, cost, now_s[:70]))
+    model = (r.get("model") or "-").split("/")[-1][:16]
+    print("%-8s %-8s %-8s %-4s %-16s %5s %7s  %s" % (task, r["state"], dur(r["elapsed_seconds"]), r["run"] or "",
+          model, tools, cost, now_s[:70]))
 stale = [r for r in rows if r["state"] == "stale"]
 if stale:
     sys.stderr.write("\n%d stale: the process is gone but its state file was not cleaned up.\n"
                      "Re-run the task, or delete %s/.orchestra/run.json\n"
                      % (len(stale), stale[0]["worktree"]))
 PYSTATUS
+}
+
+# cmd_edit: open what a run touched in the editor of choice. The point is speed: after reading a diff the orchestrator
+# wants the files, without hunting for the worktree path. Falls back to printing the paths when there is no editor or
+# no terminal, so it stays usable in a script or a pipe.
+cmd_edit() {
+  local here=$1; shift
+  local task="" wt="" all=0
+  while [ $# -gt 0 ]; do case "$1" in
+    --all) all=1; shift ;;
+    --worktree) wt=${2:?}; shift 2 ;;
+    -*) die "unknown option $1" ;;
+    *) [ -z "$task" ] || die "one task id only"; task=$1; shift ;;
+  esac; done
+  [ -n "$task" ] || die "usage: orchestra-worker edit <task-id> [file...] (--all: the whole worktree)"
+  local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "run inside a git repository"
+  local base; base="$(dirname "$repo")/$(basename "$repo")-worktrees"
+  if [ -z "$wt" ]; then
+    if [ -d "$base/$task" ]; then wt="$base/$task"
+    elif [ -d "$base/.scout/$task" ]; then wt="$base/.scout/$task"
+    else die "no worktree for $task under $base"; fi
+  fi
+  [ -d "$wt" ] || die "not a directory: $wt"
+  local -a files=()
+  [ "$all" = 1 ] && files=("$wt")
+  local f
+  for f in "$@"; do
+    case "$f" in /*) files+=("$f") ;; *) files+=("$wt/$f") ;; esac
+  done
+  if [ ${#files[@]} -eq 0 ]; then
+    while IFS= read -r f; do [ -n "$f" ] && files+=("$wt/$f"); done < <(
+      { git -C "$wt" diff --name-only HEAD 2>/dev/null || true
+        git -C "$wt" ls-files --others --exclude-standard 2>/dev/null || true; } | sort -u)
+  fi
+  [ ${#files[@]} -gt 0 ] || files=("$wt")
+  local ed=${ORCHESTRA_EDITOR:-${VISUAL:-${EDITOR:-}}}
+  if [ -z "$ed" ] || [ ! -t 0 ]; then
+    printf '%s\n' "${files[@]}"
+    [ -n "$ed" ] || printf 'orchestra-worker: set ORCHESTRA_EDITOR, VISUAL or EDITOR to open these\n' >&2
+    return 0
+  fi
+  local -a edcmd=(); read -r -a edcmd <<< "$ed"
+  printf 'orchestra-worker: opening %d file(s) in %s\n' "${#files[@]}" "$ed" >&2
+  ( cd "$wt" && "${edcmd[@]}" "${files[@]}" )
+}
+
+# cmd_stop: SIGTERM a running worker, or every one. The worker traps INT and TERM to the same handler: the run card
+# prints, the exit is 130, and its EXIT trap releases the claim and removes run.json. TERM, not INT: a worker started
+# as a background job inherits SIGINT ignored (a non-interactive shell cannot un-ignore it), so an INT would be a
+# silent no-op. A stale state file is not a stop: it is pruned.
+cmd_stop() {
+  local here=$1; shift
+  local task="" wt="" all=0
+  while [ $# -gt 0 ]; do case "$1" in
+    --all) all=1; shift ;;
+    --worktree) wt=${2:?}; shift 2 ;;
+    -*) die "unknown option $1" ;;
+    *) [ -z "$task" ] || die "one task id only"; task=$1; shift ;;
+  esac; done
+  [ -n "$task" ] || [ "$all" = 1 ] || die "usage: orchestra-worker stop <task-id> | --all"
+  local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "run inside a git repository"
+  local base; base="$(dirname "$repo")/$(basename "$repo")-worktrees"
+  local -a files=()
+  if [ -n "$wt" ]; then [ -f "$wt/.orchestra/run.json" ] && files+=("$wt/.orchestra/run.json")
+  elif [ -n "$task" ]; then
+    [ -f "$base/$task/.orchestra/run.json" ] && files+=("$base/$task/.orchestra/run.json")
+    [ -f "$base/.scout/$task/run.json" ] && files+=("$base/.scout/$task/run.json")
+  else
+    shopt -s nullglob; files=("$base"/*/.orchestra/run.json "$base"/.scout/*/run.json); shopt -u nullglob
+  fi
+  [ ${#files[@]} -gt 0 ] || die "nothing to stop (no run state under $base${task:+/$task})"
+  local f pid t stopped=0
+  for f in "${files[@]}"; do
+    pid=$(python3 -I -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("pid",0)))' "$f" 2>/dev/null || echo 0)
+    t=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("task","?"))' "$f" 2>/dev/null || echo '?')
+    if [ "$pid" -le 0 ] || ! kill -0 "$pid" 2>/dev/null; then
+      printf 'stale %s: the process is gone (orchestra-worker status --prune clears it)\n' "$t" >&2
+      continue
+    fi
+    if kill -TERM "$pid" 2>/dev/null; then
+      printf 'TERM -> %s (pid %s)\n' "$t" "$pid"; stopped=$((stopped+1))
+    else
+      printf 'could not signal %s (pid %s)\n' "$t" "$pid" >&2
+    fi
+  done
+  [ "$stopped" -gt 0 ]
 }
 
 # fallback_kind <rc>: the class of a failed run, or nothing when no other model could fix it. A budget stop, a
@@ -1281,6 +1373,7 @@ cmd_watch() {
     local frame; frame=$(
       echo "orchestra · $(date +%H:%M:%S) · Ctrl-C stops watching (workers keep running)"; echo
       cmd_status "$here" 2>/dev/null
+      echo "  edit: orchestra-worker edit <task>   diff: orchestra-worker diff <task>   review: orchestra-worker review <task>   stop: orchestra-worker stop <task>"
       local f; for f in "${files[@]}"; do [ -f "$f" ] || continue
         python3 -I "$here/lib/watch_tail.py" "$f" 6
       done)
