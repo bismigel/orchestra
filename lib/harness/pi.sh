@@ -10,10 +10,14 @@ harness_argv() {
   local -n _argv=$1; local task=$2 state=$3 prompt=$4
   command -v pi >/dev/null || die "pi not found on PATH (npm install -g @earendil-works/pi or your package manager)"
   local pi_bin; pi_bin=$(readlink -f "$(command -v pi)")
+  # An explicitly loaded extension survives --no-extensions (the same route the path guard uses). Tracing is the one
+  # that matters here: the extension is the worker's own telemetry, never the operator's.
+  local -a trace=()
+  [ -z "${ORCHESTRA_TRACE_EXT:-}" ] || trace=(-e "$ORCHESTRA_TRACE_EXT")
   _argv=("$pi_bin" -p --mode json
     --model "$ORCHESTRA_MODEL" --models "$ORCHESTRA_MODEL" --thinking "$ORCHESTRA_THINKING"
     --session-id "$task" --session-dir "$state/sessions" --name "orchestra worker $task"
-    --no-mcp --no-extensions --no-skills --no-prompt-templates --no-approve
+    --no-mcp --no-extensions "${trace[@]}" --no-skills --no-prompt-templates --no-approve
     "$prompt")
 }
 
