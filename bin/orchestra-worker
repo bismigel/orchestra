@@ -2225,9 +2225,11 @@ cmd_judge() {
   if [ "$rc" != 0 ] && [ -z "$out" ]; then
     die "judge failed (exit $rc): $(tail -1 "$state/judge.err" 2>/dev/null)"
   fi
-  python3 -I - "$out" "$state/judge.json" "$model" "$profile" <<'PY'
+  printf '%s' "$out" > "$state/judge.events.jsonl"
+  python3 -I - "$state/judge.events.jsonl" "$state/judge.json" "$model" "$profile" <<'PY'
 import json, re, sys
-raw, path, model, profile = sys.argv[1:]
+raw_path, path, model, profile = sys.argv[1:]
+raw = open(raw_path, errors="replace").read()
 text = ""
 for line in raw.splitlines():
     try:
