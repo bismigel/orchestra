@@ -95,10 +95,13 @@ A local reader should not be named by the model it happens to serve: on a host w
 | profile | model | what it is |
 |---|---|---|
 | `auto` | `malunggay-ai/local-auto` | the gateway router: picks a loaded local reader |
-| `xtx` | `malunggay-ai/local-xtx` | the RX 7900 XTX host: Qwen4-35B-A3B IQ4R v4, 65k ctx, 8 slots |
+| `xtx` | `malunggay-ai/local-xtx` | the RX 7900 XTX host: Qwen4-35B-A3B IQ4R v4, 126,976 ctx per request |
 | `a4500` | `malunggay-ai/local-a4500` | the A4500, whichever lane is loaded (gemma-4-26B at 131k when it is) |
 
-A model or lane swap is then one line in the gateway config and no client change: set and forget. A new alias is
+A model or lane swap is then one line in the gateway config and no client change: set and forget. The advertised
+context is a promise the gateway has to keep: both host aliases serve **126,976 per request** (measured 2026-12-13),
+so a lane below that turns a long prompt into a loud refusal mid-run. Output comes out of the same window — declaring
+16k max output leaves about 110k for input. A new alias is
 **two** changes — the gateway config *and* every client key's model allowlist (LiteLLM keeps allowlists in Postgres,
 not git, so no sync does it for you); the symptom otherwise is a model that exists and still 404s.
 
@@ -127,8 +130,8 @@ not a win.
 |---|---|---|---|---|---|---|---|
 | `deepseek` | deepseek-flash (cloud) | 0 | 179s | 5.7k | 2.9k | 12 | $0.0057 |
 | `frontier` | deepseek-v4-pro (cloud) | 0 | 29s | 7.9k | 2.3k | 9 | $0.0222 |
-| `xtx` | **local-xtx**: Qwen4-35B-A3B IQ4R v4 on the RX 7900 XTX, 65k ctx, 8 slots | 0 | 8s | 9.1k | 1.3k | 5 | $0.00 (local) |
-| `a4500` | **local-a4500**: the A4500 lane — gemma-4-26B at 131k when loaded | — | — | — | — | — | lane off: 503 |
+| `xtx` | **local-xtx**: Qwen4-35B-A3B IQ4R v4 on the RX 7900 XTX, 126,976 ctx per request | 0 | 8s | 9.1k | 1.3k | 5 | $0.00 (local) |
+| `a4500` | **local-a4500**: the A4500 lane — 126,976 ctx per request when loaded (gemma-4-26B at measurement) | — | — | — | — | — | lane off: 503 |
 | `neon` † | Gemini 4 Neon low (Antigravity, subscription) | 0 | ~17s | 19.1k | 0.9k | 3 calls | $0 marginal; ~$0.023–0.049 metered |
 
 All three worker rows finished. In this one sample the local lane was the fastest and free, the frontier spent 4x the
