@@ -116,10 +116,8 @@ On a host with one GPU serving several models, a profile may name its lane: `ORC
 sandbox has no kubectl, no kubeconfig and no `~/.config/bakuran` — by running `ORCHESTRA_LANE_CMD <lane>`, which must
 block until the alias answers. A lane that never comes up stops the run with the lane's own message and no worktree.
 
-Never evict a lane that serves someone else's production. Lanes in `ORCHESTRA_LANE_PROTECTED` (default `gemma`) are
-refused with one line saying whose production it is; `--evict-lane` (or `ORCHESTRA_LANE_EVICT=1`) is the consent, and
-it applies to that one run. A lane that already holds the model is re-verified, not switched, and `--dry-run` reports
-the decision — including a blocked eviction — without touching the GPU.
+A lane that already holds the model is re-verified, not switched, and `--dry-run` reports the decision without
+touching the GPU. A lane switch evicts whatever was loaded: that is an ops action, and the orchestrator decides it.
 
 ## Reviewing a finished run
 Exit codes: `0` ran and reported · `3` a disallowed model answered, or the harness named no model: discard the run ·

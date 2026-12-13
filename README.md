@@ -80,9 +80,8 @@ A *profile* is a model, its key and its bounds. `orchestra-worker profile list` 
 single run (pi: the `profile` parameter on `orchestra_run`, or `/workermodel`).
 
 - **Lane**: on a machine where one GPU holds one model, a profile may name `ORCHESTRA_LANE`; `--lane <name>` overrides
-  for one run. The switch happens on the workstation before any side effect, never in the sandbox, and a protected
-  lane (another product's production model) is refused without `--evict-lane`. Refusing is free: milliseconds, no
-  worktree, no claim. `/lane` in pi shows what is loaded.
+  for one run. The switch happens on the workstation before any side effect, never in the sandbox. A lane switch evicts
+  whatever was loaded, so it is an ops action; `/lane` in pi shows what is loaded.
 - **Fallback**: `ORCHESTRA_FALLBACK_PROFILE` retries a run **once** on another profile when it times out, ends with no
   report, or the harness errors. A budget stop, a disallowed model, a usage error and Ctrl-C are decisions: never
   retried, and the card says which attempt it is.
