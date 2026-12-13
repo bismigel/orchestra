@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # lane: a worker profile can name a GPU lane (ORCHESTRA_LANE), and orchestra resolves it outside the sandbox before
-# the run: never switch a lane that already serves the model, never evict a protected lane (another product's
-# production) without an explicit opt-in, and fail the run before it starts if the lane cannot come up.
+# the run: never switch a lane that already serves the model, and fail the run before it starts if the lane cannot
+# come up.
 # Offline: tests/fixtures/fake-lane.sh pretends to be ~/.local/bin/lane.
 set -uo pipefail
 
@@ -55,43 +55,39 @@ OUT=$(env FAKE_LANE_LOADED=llm-gemma4 ORCHESTRA_MODEL_PROFILE=plain "$W" run l1 
 rc_is 0 "a profile without a lane runs as before"
 if [ "$(calls)" = 0 ]; then ok "a profile without a lane never calls the lane command"; else bad "the lane command ran for a lane-less profile"; fi
 
-# 2. The profile's lane is already the loaded one: it is still ensured (idempotent), and it is not an eviction.
+# 2. The profile's lane is already the loaded one: it is still ensured (idempotent).
 : > "$FAKE_LANE_CALLS"
 OUT=$(env FAKE_LANE_LOADED=llm-gemma4 ORCHESTRA_MODEL_PROFILE=gemma "$W" run l2 --spec spec.md --dry-run 2>&1); RC=$?
 rc_is 0 "a gemma profile dry-runs"
 has "the dry run says which lane it would ensure" "would ensure lane gemma is loaded"
 if [ "$(calls)" = 0 ]; then ok "a dry run switches nothing"; else bad "a dry run called the lane command"; fi
 
-# 3. Asking for coder while gemma is loaded is an eviction of another product's production: refused, loudly, unless
-# the orchestrator opts in.
+# 3. A lane switch evicts whatever was loaded. There is no protection list any more, because a client no longer names
+# a backend and the gateway owns the reader: the switch happens, once, and the run continues.
 : > "$FAKE_LANE_CALLS"
 OUT=$(env FAKE_LANE_LOADED=llm-gemma4 ORCHESTRA_MODEL_PROFILE=coder "$W" run l3 --spec spec.md 2>&1); RC=$?
-rc_is 2 "a lane switch that would evict gemma is refused"
-has "the refusal names the protected lane" "would evict gemma"
-has "the refusal says whose production it is" "another product's production lane"
-has "the refusal says how to proceed" "--evict-lane"
-if [ "$(calls)" = 0 ]; then ok "the refused switch never touched the lane"; else bad "the refused switch called the lane command"; fi
+rc_is 0 "switching from gemma to coder needs no flag"
+has "the switch names the lane it brings up" "ensuring lane coder is loaded"
+if [ "$(calls)" = 1 ] && grep -qxF coder "$FAKE_LANE_CALLS"; then ok "the switch happened once, to coder"
+else bad "the switch did not happen (calls: $(cat "$FAKE_LANE_CALLS" 2>/dev/null | tr '\n' ' '))"; fi
 
-# 4. With the explicit flag, the switch happens and the run continues.
-: > "$FAKE_LANE_CALLS"
+# 4. The old consent flag is gone: a leftover --evict-lane is a usage error, not a silent no-op.
 OUT=$(env FAKE_LANE_LOADED=llm-gemma4 ORCHESTRA_MODEL_PROFILE=coder "$W" run l4 --spec spec.md --evict-lane 2>&1); RC=$?
-rc_is 0 "an explicit eviction proceeds"
-if [ "$(calls)" = 1 ] && grep -qxF coder "$FAKE_LANE_CALLS"; then ok "the explicit eviction switched to coder once"
-else bad "the explicit eviction did not switch to coder (calls: $(cat "$FAKE_LANE_CALLS" 2>/dev/null | tr '\n' ' '))"; fi
-has "the eviction is logged as a warning" "evicting the protected gemma lane"
+rc_is 2 "--evict-lane was removed"
+has "the error names the unknown option" "unknown option --evict-lane"
 
 # 5. The lane never comes up: the run is refused before it starts, with the lane's own message.
 : > "$FAKE_LANE_CALLS"
-OUT=$(env FAKE_LANE_LOADED=llm-gemma4 FAKE_LANE_RC=1 ORCHESTRA_MODEL_PROFILE=coder "$W" run l5 --spec spec.md --evict-lane 2>&1); RC=$?
+OUT=$(env FAKE_LANE_LOADED=llm-gemma4 FAKE_LANE_RC=1 ORCHESTRA_MODEL_PROFILE=coder "$W" run l5 --spec spec.md 2>&1); RC=$?
 rc_is 2 "a lane that never answers stops the run"
 has "the run reports the lane failure" "did not come up (exit 1)"
 has "the run says it was not started" "the run was not started"
 if [ ! -d "$TMP/demo-worktrees/l5" ]; then ok "a failed lane switch creates no worktree"; else bad "a worktree was created despite the lane failure"; fi
 
-# 6. A lane with nothing loaded: no protected lane is at risk, so it switches without the flag.
+# 6. A lane with nothing loaded: it switches.
 : > "$FAKE_LANE_CALLS"
 OUT=$(env FAKE_LANE_LOADED=none ORCHESTRA_MODEL_PROFILE=coder "$W" run l6 --spec spec.md 2>&1); RC=$?
-rc_is 0 "a switch with nothing loaded needs no opt-in"
+rc_is 0 "a switch with nothing loaded works"
 if [ "$(calls)" = 1 ]; then ok "the switch happened once"; else bad "the switch did not happen (calls: $(calls))"; fi
 
 # 7. --lane picks a lane per run and takes the model from ORCHESTRA_LANE_MODELS.
@@ -120,8 +116,8 @@ OUT=$(env FAKE_LANE_LOADED=llm-qwen4 FAKE_LANE_CFG="32768/q8_0" ORCHESTRA_MODEL_
 rc_is 0 "llm-qwen4 at 32768/q8_0 satisfies --lane qwen4"
 has "the loaded lane is reported as qwen4" "loaded: qwen4"
 OUT=$(env FAKE_LANE_LOADED=llm-gemma4 FAKE_LANE_CFG="131072/q8_0" ORCHESTRA_MODEL_PROFILE=plain "$W" run l17 --spec spec.md --lane qwen4 --dry-run 2>&1); RC=$?
-rc_is 2 "a gemma lane does not satisfy --lane qwen4 - it refuses the eviction instead"
-has "the refusal names gemma as the loaded production lane" "lane qwen4 would evict gemma"
+rc_is 0 "a gemma lane does not satisfy --lane qwen4, so it plans the switch"
+has "the loaded lane is reported honestly" "loaded: gemma"
 hasnt "nothing claims qwen4 is loaded" "loaded: qwen4"
 
 # 10. ORCHESTRA_LANE without a lane command is a config error, not a silent no-op.

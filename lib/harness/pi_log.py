@@ -2,7 +2,7 @@
 """pi_log: keep the event log a log, not a transcript of every token.
 
 pi writes one `message_update` per streaming delta - a thinking delta, a text delta, a tool-call delta. On a fast local
-lane that is thousands of lines a second: a 13-minute run on `qwen4xtx` wrote 169 MB, and the follower reading it took a
+lane that is thousands of lines a second: a 13-minute run on the old `qwen4xtx` profile wrote 169 MB, and the follower reading it took a
 laptop to a load average of 146.
 
 Nothing downstream needs them. The card, the usage totals, the model list, `review` and `snapshot` read `message_end`,

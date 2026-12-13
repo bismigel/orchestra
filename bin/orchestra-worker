@@ -89,9 +89,9 @@ load_config() {
   # The lane belongs to the profile, and `--lane` is the explicit override. Capture the inherited lane, then clear it
   # for the whole config load, so neither the parent shell nor a profile *default set in the config* can put a lane in
   # front of a profile that names none. Same class of fault as 2026-12-06, not that incident: there a profile that really
-  # does name a lane (flashnext -> coder) met an inherited ORCHESTRA_LANE under a live session. The decision is made AFTER
+  # does name a lane (a coder-lane profile) met an inherited ORCHESTRA_LANE under a live session. The decision is made AFTER
   # the config is sourced, because the profile is usually chosen there
-  # (`ORCHESTRA_MODEL_PROFILE=${ORCHESTRA_MODEL_PROFILE:-flashnext}` is the normal way to set one).
+  # (`ORCHESTRA_MODEL_PROFILE=${ORCHESTRA_MODEL_PROFILE:-xtx}` is the normal way to set one).
   local env_lane=${env_set[ORCHESTRA_LANE]-}
   unset ORCHESTRA_LANE; unset 'env_set[ORCHESTRA_LANE]'
   for f in "${XDG_CONFIG_HOME:-$HOME/.config}/orchestra/config.env" "$repo/.orchestra/config.env"; do
@@ -116,8 +116,6 @@ load_config() {
   # A profile may set ORCHESTRA_LANE=<lane>; the switch happens HERE, outside the sandbox, because the worker has no
   # kubectl, kubeconfig or ~/.config/bakuran. Empty ORCHESTRA_LANE_CMD turns the whole feature off.
   ORCHESTRA_LANE_CMD=${ORCHESTRA_LANE_CMD:-}
-  ORCHESTRA_LANE_PROTECTED=${ORCHESTRA_LANE_PROTECTED:-gemma}   # loaded lanes never evicted without consent
-  ORCHESTRA_LANE_EVICT=${ORCHESTRA_LANE_EVICT:-0}               # 1 (or --evict-lane): allow evicting a protected lane
   ORCHESTRA_LANE_MODELS=${ORCHESTRA_LANE_MODELS:-}               # <lane>=<provider/model>,... for --lane
   ORCHESTRA_LANE=${ORCHESTRA_LANE:-}                             # the lane this profile needs; set by the profile
   # Now that built-ins, both config files and the environment have had their say: a profile in play means the profile
@@ -210,12 +208,11 @@ cmd_run() {
       --skip-lint) skip_lint=1; shift ;;
       --local-worktree) local_wt=1; shift ;;
       --lane) lane_want=${2:?}; shift 2 ;;
-      --evict-lane) ORCHESTRA_LANE_EVICT=1; shift ;;
       -*) die "unknown option $1" ;;
       *) [ -z "$task" ] || die "one task id only"; task=$1; shift ;;
     esac
   done
-  [ -n "$task" ] || die "usage: orchestra-worker run <task-id> (--spec <file> | --prompt <text>) [--worktree <dir>] [--feedback <file>] [--allow-stale] [--skip-lint] [--local-worktree] [--lane <name>] [--evict-lane]"
+  [ -n "$task" ] || die "usage: orchestra-worker run <task-id> (--spec <file> | --prompt <text>) [--worktree <dir>] [--feedback <file>] [--allow-stale] [--skip-lint] [--local-worktree] [--lane <name>]"
   [[ $task =~ ^[A-Za-z0-9._-]+$ ]] || die "task id may contain letters, digits, . _ - only"
   if [ -n "$prompt_spec" ]; then
     [ -z "$spec" ] || die "--prompt and --spec are mutually exclusive"
@@ -874,9 +871,9 @@ lane_loaded() {
           *)       printf 'qwen27b\n' ;;
         esac ;;
       llm-gptoss) printf 'gptoss\n' ;;
-      # Qwen4-35B-A3B (3B active of 35B), 32768 ctx, q8_0 KV: one config today, so the column is not needed yet. If a
-      # second config lands on this Deployment, the column becomes the discriminator exactly as 131072 vs 65536 is for
-      # llm-qwen38-27b.
+      # Qwen4-35B-A3B (3B active of 35B), q8_0 KV, several shapes (4 x 147456, 16 x 8192, 1 x 262144): the
+      # deployment name alone does not say which. The column is not the discriminator here yet - the lane command
+      # maps every shape to `qwen4` - so a lane that needs a particular shape is an explicit operational choice.
       llm-qwen4) printf 'qwen4\n' ;;
       # strata serves coder, coder256 and inkling from one Deployment, and its config column says which (e.g.
       # "coder/256k/p1", "inkling-2-mini/64k/p16"). Without reading it, a coder256 profile is satisfied by the 128k
@@ -905,22 +902,12 @@ lane_is_ready() {
 }
 
 # resolve_lane <what>: make the profile's lane the loaded one, or fail the run before anything is created. Never
-# switches a lane that is already serving what we need, and never evicts a protected lane (shortlist production on
-# gemma) without an explicit opt-in: that is a decision, so it is the orchestrator's to make, in one line.
+# switches a lane that is already serving what we need.
 resolve_lane() {
   local what=$1 want=$ORCHESTRA_LANE dry=${2:-0}
   [ -n "$want" ] || return 0
   [ -n "$ORCHESTRA_LANE_CMD" ] || die "ORCHESTRA_LANE=$want needs ORCHESTRA_LANE_CMD (e.g. 'lane'); the switch happens on the workstation, never in the sandbox"
   local loaded; loaded=$(lane_loaded)
-  local prot
-  for prot in $ORCHESTRA_LANE_PROTECTED; do
-    case " $loaded " in
-      *" $prot "*) [ "$want" = "$prot" ] || {
-        [ "$ORCHESTRA_LANE_EVICT" = 1 ] || die "lane $want would evict $prot, which is another product's production lane: rerun with --evict-lane (ORCHESTRA_LANE_EVICT=1) if that is intended, or pick the $prot profile"
-        log "warning: evicting the protected $prot lane for $want (ORCHESTRA_LANE_EVICT=1)"
-      } ;;
-    esac
-  done
   # Idempotent when the lane already holds what we need: the lane command verifies the alias answers and returns.
   # A dry run decides and reports, but changes nothing.
   if [ "$dry" = 1 ] || [ "${DRY_RUN:-}" = 1 ]; then
@@ -1701,7 +1688,7 @@ cmd_doctor() {
     if [ -z "$ORCHESTRA_LANE_CMD" ]; then
       fail_ "lane: ORCHESTRA_LANE=$ORCHESTRA_LANE but ORCHESTRA_LANE_CMD is empty (set it to 'lane')"
     elif lane_is_ready "$ORCHESTRA_LANE"; then
-      ok_ "lane: $ORCHESTRA_LANE via $ORCHESTRA_LANE_CMD (loaded now: $(lane_loaded | tr '\n' ' '), protected: $ORCHESTRA_LANE_PROTECTED; evict allowed: $ORCHESTRA_LANE_EVICT)"
+      ok_ "lane: $ORCHESTRA_LANE via $ORCHESTRA_LANE_CMD (loaded now: $(lane_loaded | tr '\n' ' '))"
     else
       # Configured but not runnable right now: the run would stop at the lane guard, so say it here.
       warn_ "lane: $ORCHESTRA_LANE is not loaded (loaded now: $(lane_loaded | tr '\n' ' ')); a run on this profile stops at the lane guard"
@@ -1946,11 +1933,10 @@ cmd_scout() {
     --prompt) prompt_spec=${2:?}; shift 2 ;;
     --state) want_state=1; shift ;;
     --lane) lane_want=${2:?}; shift 2 ;;
-    --evict-lane) ORCHESTRA_LANE_EVICT=1; shift ;;
     -*) die "unknown option $1" ;;
     *) task=$1; shift ;;
   esac; done
-  [ -n "$task" ] && { [ -n "$spec" ] || [ -n "$prompt_spec" ]; } || die "usage: orchestra-worker scout <task-id> (--spec <file> | --prompt <text>) [--state] [--lane <name>] [--evict-lane]"
+  [ -n "$task" ] && { [ -n "$spec" ] || [ -n "$prompt_spec" ]; } || die "usage: orchestra-worker scout <task-id> (--spec <file> | --prompt <text>) [--state] [--lane <name>]"
   [ -z "$spec" ] || [ -z "$prompt_spec" ] || die "--spec and --prompt are mutually exclusive"
   [[ $task =~ ^[A-Za-z0-9._-]+$ ]] || die "task id may contain letters, digits, . _ - only"
   [ -z "$spec" ] || [ -f "$spec" ] || die "spec not found: $spec"

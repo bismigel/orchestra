@@ -15,9 +15,8 @@ specs and never commit. This page is the loop. Details load on demand, one secti
 (the active one is marked `*`) and `orchestra-worker profile <name>` switches the default; for one run use
 `ORCHESTRA_MODEL_PROFILE=<name> orchestra-worker run …` (in pi: the `profile` parameter on `orchestra_run`, or
 `/workermodel`), which is one run, not a switch. *Lane*: a profile may name `ORCHESTRA_LANE=<lane>`, and `--lane`
-overrides it for one run; a lane in `ORCHESTRA_LANE_PROTECTED` (default `gemma`, another product's production) is
-refused without `--evict-lane` — and refusing is free: milliseconds, no worktree, no run claim. Switching lanes is an
-ops action on the workstation: ask for a lane with `--lane`, never run the lane command yourself, it evicts a model.
+overrides it for one run. Switching lanes is an ops action on the workstation: ask for a lane with `--lane`, never run
+the lane command yourself, it evicts a model.
 *Fallback*: on `timeout` (124), `no-report` (4) or a harness error the run is retried once
 on `ORCHESTRA_FALLBACK_PROFILE` in the same worktree; a budget stop, a model-policy stop, a usage error and Ctrl-C are
 decisions and never retry. The card names the model that answered and the attempt a fallback replaced, so a retry is
