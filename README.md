@@ -102,7 +102,7 @@ A local reader should not be named by the model it happens to serve: on a host w
 |---|---|---|
 | `auto` | `malunggay-ai/local-auto` | the gateway decides: a semantic router picks the class, then a least-busy pool picks the host |
 | `xtx` | `malunggay-ai/local-xtx` | the RX 7900 XTX host: Qwen4-35B-A3B IQ4R v4, 126,976 ctx per request |
-| `a4500` | `malunggay-ai/local-a4500` | the A4500, whichever lane is loaded (gemma-4-26B at 131k when it is) |
+| `a4500` | `malunggay-ai/local-a4500` | the A4500: Qwen4-35B-A3B IQ3_XXS, 126,976 ctx per request, 2 slots |
 
 A model or lane swap is then one line in the gateway config and no client change: set and forget. On this estate the
 pool was measured (2026-12-13): least-busy spreads only under load · six sequential requests all took the XTX, six
@@ -110,16 +110,22 @@ concurrent split 3/3 · with the A4500 lane cut, 4/4 still returned 200 from the
 misroute, p95 14.1 ms after the swap.
 
 Both members now serve the **same model**: Qwen4-35B-A3B, IQ4R v4 on the XTX and IQ3_XXS on the A4500, 126,976 per
-request on both. That is homogeneous **at the model level, not the reader level** — a different quant is a different
-reader, so the output is not bit-identical; the model policy, however, is meaningful rather than nominal, because no
-member can be a different family. A pooled run still records `local-auto`, so the card cannot say which host answered,
-and least-busy cannot be asked for a member: a caller gets whichever host is free.
+request on both — **six request slots** across the two hosts (XTX 4, A4500 2). That is homogeneous **at the model
+level, not the reader level** — a different quant is a different reader, so the output is not bit-identical; the model
+policy, however, is meaningful rather than nominal, because no member can be a different family. A pooled run still
+records `local-auto`, so the card cannot say which host answered, and least-busy cannot be asked for a member: a caller
+gets whichever host is free.
 
-The A4500 swap was not free: IQ3_XXS (28.7 GB) rather than the Q3_K_XL already on disk — 19.36 GB of weights plus
-1.3 GB of KV does not fit 20,470 MiB — the 11.5 GB Engram shard on CPU (`-ot per_layer_token_embd=CPU`), and
-`NVIDIA_VISIBLE_DEVICES=0` (without the pin the pod takes the 6 GB 1660 Super and dies with `cudaMalloc failed`, which
-reads as "model too big" and is actually "wrong card"). Screening stays pinned to `local-xtx` for one quant; pooling it
-would need the 18-case eval per member.
+The A4500's KV is **q4_0** where the XTX's is **q8_0**: same model and context, different KV precision, so the A4500 is
+the lane that degrades first if a long-context or retrieval workload is routed through `local-auto`. That is the price
+of two slots on a 20,470 MiB card — 17.2 GB of weights plus 2 × 126,976 of q8_0 KV does not fit, while q4_0 loads at
+18,699 MiB with two parallel requests finishing in 2.8 s rather than ~5 s serialised.
+
+The swap itself was not free: IQ3_XXS (28.7 GB) rather than the Q3_K_XL already on disk — 19.36 GB of weights plus
+1.3 GB of KV at one slot does not fit 20,470 MiB — the 11.5 GB Engram shard on CPU (`-ot per_layer_token_embd=CPU`),
+and `NVIDIA_VISIBLE_DEVICES=0` (without the pin the pod takes the 6 GB 1660 Super and dies with `cudaMalloc failed`,
+which reads as "model too big" and is actually "wrong card"). Screening stays pinned to `local-xtx` for one quant;
+pooling it would need the 18-case eval per member.
 
 ## Benchmarking: frontier, cheap, local
 One spec, several profiles, same base commit — that is the comparison that decides which model a task deserves:
