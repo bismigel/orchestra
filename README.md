@@ -100,11 +100,20 @@ A local reader should not be named by the model it happens to serve: on a host w
 
 | profile | model | what it is |
 |---|---|---|
-| `auto` | `malunggay-ai/local-auto` | the gateway router: picks a loaded local reader |
+| `auto` | `malunggay-ai/local-auto` | the gateway decides: a semantic router picks the class, then a least-busy pool picks the host |
 | `xtx` | `malunggay-ai/local-xtx` | the RX 7900 XTX host: Qwen4-35B-A3B IQ4R v4, 126,976 ctx per request |
 | `a4500` | `malunggay-ai/local-a4500` | the A4500, whichever lane is loaded (gemma-4-26B at 131k when it is) |
 
-A model or lane swap is then one line in the gateway config and no client change: set and forget. The advertised
+A model or lane swap is then one line in the gateway config and no client change: set and forget. On this estate the
+pool was measured (2026-12-13): least-busy spreads only under load · six sequential requests all took the XTX, six
+concurrent split 3/3 · with the A4500 lane cut, 4/4 still returned 200 from the XTX · 80 routing cases, 0.00%
+misroute, p95 7.1 ms. The pool's two members are different readers today (qwen4 on the XTX, gemma on the A4500), and
+a pooled run records `local-auto`, not the member — the card cannot say which reader wrote a diff. A homogeneous pool
+is the structural fix, not a client one: on the A4500 that means **UD-IQ3_XXS** (a 28.7 GB download), not the Q3_K_XL
+already on disk. Q3_K_XL's 19.4 GB of weights leave ~0.7 GB on the 20.47 GB card, and KV at 126,976 needs ~1.3 GB;
+Q3_K_XL at 64k with q4_0 KV would fit, but the A4500 would then serve half the XTX's context and undo the matching.
+Least-busy cannot be asked for a member either: a caller gets whichever host is free, so with mixed members that is an
+availability choice with a quality consequence, not a routing detail. The advertised
 context is a promise the gateway has to keep: both host aliases serve **126,976 per request** (measured 2026-12-13),
 so a lane below that turns a long prompt into a loud refusal mid-run. Output comes out of the same window — declaring
 16k max output leaves about 110k for input. A new alias is
