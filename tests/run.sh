@@ -37,13 +37,13 @@ main() {
   # Telemetry: the extension is loaded with -e only when ORCHESTRA_TRACE_EXT is set, and --no-extensions stays.
   ( die() { echo "$*"; exit 2; }; . "$root/lib/harness/pi.sh"
     export ORCHESTRA_MODEL=fake/worker-1 ORCHESTRA_THINKING=off ORCHESTRA_TRACE_EXT=/x/trace.js
-    harness_argv argv t /tmp/s "p"
+    argv=(); harness_argv argv t /tmp/s "p"
     case " ${argv[*]} " in *" -e /x/trace.js "*) exit 0 ;; *) exit 1 ;; esac ) \
     && ok "ORCHESTRA_TRACE_EXT loads the telemetry extension with -e" || bad "trace extension not loaded"
   ( die() { echo "$*"; exit 2; }; . "$root/lib/harness/pi.sh"
     unset ORCHESTRA_TRACE_EXT
     export ORCHESTRA_MODEL=fake/worker-1 ORCHESTRA_THINKING=off
-    harness_argv argv t /tmp/s "p"
+    argv=(); harness_argv argv t /tmp/s "p"
     case " ${argv[*]} " in *" -e "*) exit 1 ;; *) exit 0 ;; esac ) \
     && ok "no -e without ORCHESTRA_TRACE_EXT" || bad "unexpected -e"
 
