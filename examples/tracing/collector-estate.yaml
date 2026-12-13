@@ -2,11 +2,17 @@
 # adds the estate's ingestion token and forwards to the LAN collector, which fans out to VictoriaTraces + Langfuse.
 # That keeps the token out of the worker sandbox. Select it with `orchestra-worker trace estate` (alias `both`).
 #
-#   OTEL_AUTH_HEADER="Bearer <otel-ingest-token from BWS>" \
+#   OTEL_AUTH_HEADER="Basic $(printf '%s' 'orchestra:<otel-ingest-token from BWS>' | base64 -w0)" \
+#   ESTATE_OTLP_BASE=http://192.168.10.87:<authed-port> \
 #   nix run nixpkgs#otelcol-contrib -- --config examples/tracing/collector-estate.yaml
 #
-# OTEL_AUTH_HEADER is NOT the Langfuse secret: it gates ingestion into the estate. The collector holds the Langfuse
-# key for its own hop. The base is the LB service on kube-vip; the exporter appends /v1/traces.
+# The estate collector validates inbound credentials with the basicauth extension (htpasswd), so the header is HTTP
+# Basic with username `orchestra` and the token as password — NOT Bearer. OTEL_AUTH_HEADER is NOT the Langfuse secret:
+# it gates ingestion into the estate. The collector holds the Langfuse key and project id for its own hop.
+#
+# The authed receiver is a SEPARATE port from the in-cluster 4318 (which stays unauthenticated for kagent and
+# easyshortlist), so ESTATE_OTLP_BASE is set from homelab's proven endpoint rather than guessed. The exporter appends
+# /v1/traces.
 receivers:
   otlp:
     protocols:
@@ -18,7 +24,7 @@ processors:
 
 exporters:
   otlphttp/estate:
-    endpoint: http://192.168.10.87:4318
+    endpoint: ${env:ESTATE_OTLP_BASE}
     headers:
       Authorization: "${env:OTEL_AUTH_HEADER}"
 
