@@ -1,8 +1,9 @@
 # A local OpenTelemetry collector for orchestra workers. The worker's pi posts OTLP/JSON to 127.0.0.1:4318; this
 # collector adds the Langfuse credentials, so they never enter the worker sandbox.
 #
-#   LANGFUSE_HOST=https://cloud.langfuse.com \
-#   LANGFUSE_SECRET_KEY=sk-lf-… LANGFUSE_PROJECT_ID=<project id> \
+#   LANGFUSE_HOST=http://langfuse.lan          # or https://cloud.langfuse.com
+#   LANGFUSE_PROJECT_ID=<project id> \
+#   LANGFUSE_AUTH_HEADER="Basic $(printf '%s' "$PK:$SK" | base64 -w0)"   # or "Bearer $SK"
 #   nix run nixpkgs#otelcol-contrib -- --config examples/tracing/collector.yaml
 #
 # Langfuse v4: the project id is a header and the ingestion-version header is what makes traces appear in real time.
