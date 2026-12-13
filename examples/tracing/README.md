@@ -38,9 +38,17 @@ A switch applies to runs started after it; a run in flight keeps what it started
 port you pick — the worker posts to it and the collector owns the credentials.
 
 **The estate path is `estate`.** The host forwarder (`collector-estate.yaml`) posts to the estate OTel collector on
-the LAN with the ingestion token; the estate collector fans out to VictoriaTraces and Langfuse. That token is **not**
-the Langfuse secret: it gates ingestion into the estate, and the collector holds the Langfuse key for its own hop. The
-worker never sees either, which is why there is a forwarder instead of pointing the worker at the LAN collector.
+the LAN with the ingestion token; the estate collector fans out to VictoriaTraces and Langfuse (or whichever of the
+two the owner keeps — the worker does not care). Two details:
+
+- the estate's inbound auth is **HTTP Basic** (`orchestra:<token>`), not Bearer — the collector validates with its
+  `basicauth` extension; `OTEL_AUTH_HEADER` carries the whole header, so it is still one env var;
+- the authed receiver is a **separate port** from the in-cluster 4318, so set `ESTATE_OTLP_BASE` from the endpoint
+  homelab proves (loadBalancer IP, 401 unauthenticated, 200 authenticated) rather than guessing a port.
+
+That token is **not** the Langfuse secret: it gates ingestion into the estate, and the collector holds the Langfuse
+key and project id for its own hop. The worker never sees either, which is why there is a forwarder instead of
+pointing the worker at the LAN collector.
 
 ## Setup
 
