@@ -192,6 +192,13 @@ prints and the claim is released.
 When a run ends it prints a card: exit meaning, time, **the model that answered**, cost, blocking questions first, the
 next command. `stale` means the process is gone — never wait on a stale run.
 
+## Tracing (optional)
+A worker can export its turns, tool calls and model calls to an OpenTelemetry collector. The worker runs
+`pi --no-extensions`, so the telemetry extension is loaded explicitly with `-e` from `ORCHESTRA_TRACE_EXT`; the
+collector holds the backend credentials, which never enter the sandbox. Metadata-only by default (tokens, cost,
+timing, tool names — not prompts or code). See [examples/tracing](examples/tracing/README.md) for a Langfuse
+collector and the four-step setup.
+
 ## Spending the right tokens
 Worker tokens are cheap; **the orchestrator's are not**. Every run above cost $1.25 total while the strong model's
 specs and reviews were the larger share, so orchestra is built to keep that attention on decisions.

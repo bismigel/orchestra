@@ -34,6 +34,21 @@ main() {
     [ "$m" = "deepseek/deepseek-flash" ] && python3 -c 'import json,sys; u=json.loads(sys.argv[1]); assert u["responses"]==2 and u["input"]==300 and abs(u["cost"]-0.003)<1e-9' "$u" ) \
     && ok "pi adapter parses models and usage" || bad "pi adapter parsing"
 
+  # Telemetry: the extension is loaded with -e only when ORCHESTRA_TRACE_EXT is set, and --no-extensions stays.
+  # A stub pi: this is a test of the argv, and CI has no pi installed.
+  mkdir -p "$tmp/bin"; printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/pi"; chmod +x "$tmp/bin/pi"
+  ( die() { echo "$*"; exit 2; }; PATH="$tmp/bin:$PATH"; . "$root/lib/harness/pi.sh"
+    export ORCHESTRA_MODEL=fake/worker-1 ORCHESTRA_THINKING=off ORCHESTRA_TRACE_EXT=/x/trace.js
+    argv=(); harness_argv argv t /tmp/s "p"
+    case " ${argv[*]} " in *" -e /x/trace.js "*) exit 0 ;; *) exit 1 ;; esac ) \
+    && ok "ORCHESTRA_TRACE_EXT loads the telemetry extension with -e" || bad "trace extension not loaded"
+  ( die() { echo "$*"; exit 2; }; PATH="$tmp/bin:$PATH"; . "$root/lib/harness/pi.sh"
+    unset ORCHESTRA_TRACE_EXT
+    export ORCHESTRA_MODEL=fake/worker-1 ORCHESTRA_THINKING=off
+    argv=(); harness_argv argv t /tmp/s "p"
+    case " ${argv[*]} " in *" -e "*) exit 1 ;; *) exit 0 ;; esac ) \
+    && ok "no -e without ORCHESTRA_TRACE_EXT" || bad "unexpected -e"
+
   # Config and usage errors.
   expect_rc 2 "rejects a model outside the allowlist" env ORCHESTRA_ALLOWED_MODELS=other/model "$W" run t1 --spec spec.md --dry-run
   expect_rc 2 "rejects a bad task id" "$W" run 'bad id' --spec spec.md --dry-run

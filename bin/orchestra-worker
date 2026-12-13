@@ -130,6 +130,7 @@ load_config() {
   # kubectl, kubeconfig or ~/.config/bakuran. Empty ORCHESTRA_LANE_CMD turns the whole feature off.
   ORCHESTRA_LANE_CMD=${ORCHESTRA_LANE_CMD:-}
   ORCHESTRA_LANE_MODELS=${ORCHESTRA_LANE_MODELS:-}               # <lane>=<provider/model>,... for --lane
+  ORCHESTRA_TRACE_EXT=${ORCHESTRA_TRACE_EXT:-}                  # a pi extension path loaded with -e (telemetry)
   ORCHESTRA_LANE=${ORCHESTRA_LANE:-}                             # the lane this profile needs; set by the profile
   # Now that built-ins, both config files and the environment have had their say: a profile in play means the profile
   # decides, and an empty lane means a lane-free profile. With no profile, the environment beats the config, as it

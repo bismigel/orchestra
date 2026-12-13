@@ -1,0 +1,8 @@
+{
+  "pi-telemetry": {
+    "serviceName": "orchestra-worker",
+    "includePayloads": false,
+    "langfuse": { "enabled": false },
+    "otel": { "enabled": true, "endpoint": "http://127.0.0.1:4318" }
+  }
+}
