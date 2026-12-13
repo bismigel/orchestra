@@ -2168,7 +2168,10 @@ cmd_guide() {
 judge_profile() {
   local name=$1 repo=$2 g="${XDG_CONFIG_HOME:-$HOME/.config}/orchestra/config.env" cfg
   ( unset ORCHESTRA_MODEL; export ORCHESTRA_MODEL_PROFILE="$name"
-    for cfg in "$repo/.orchestra/config.env" "$g"; do [ -f "$cfg" ] && . "$cfg" >/dev/null 2>&1; done
+    for cfg in "$repo/.orchestra/config.env" "$g"; do
+      # shellcheck disable=SC1090  # the config paths are not known statically
+      [ -f "$cfg" ] && . "$cfg" >/dev/null 2>&1
+    done
     printf '%s' "${ORCHESTRA_MODEL:-}" )
 }
 
