@@ -32,12 +32,17 @@ worker pi  --OTLP/JSON-->  127.0.0.1:4318  --+-->  Langfuse
 2. Start the collector on the host:
 
    ```sh
-   LANGFUSE_HOST=https://cloud.langfuse.com \
-   LANGFUSE_SECRET_KEY=sk-lf-... LANGFUSE_PROJECT_ID=<project id> \
+   LANGFUSE_HOST=http://langfuse.lan \
+   LANGFUSE_PROJECT_ID=<project id> \
+   LANGFUSE_AUTH_HEADER="Basic $(printf '%s' "$PK:$SK" | base64 -w0)" \
    nix run nixpkgs#otelcol-contrib -- --config examples/tracing/collector.yaml
    ```
 
    `LANGFUSE_HOST` has no trailing slash. The exporter appends `/v1/traces` to `/api/public/otel`.
+   `LANGFUSE_AUTH_HEADER` is the **whole** Authorization value because builds differ: current docs say
+   `Bearer <secret>`, older builds use `Basic base64(<public>:<secret>)`. Both are a one-line env change, never a
+   guess in the YAML. The estate keeps the keys in the BWS item `langfuse-otel` (`public-key`, `secret-key`,
+   `project-id`); read them at start, do not copy them into a file.
 
 3. Point the worker at the extension in `~/.config/orchestra/config.env`:
 
