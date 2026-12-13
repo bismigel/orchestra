@@ -1,0 +1,29 @@
+# Both backends from one worker stream, for a side-by-side comparison. The worker posts to 127.0.0.1:4320; select it
+# with `orchestra-worker trace both` (or /traces in pi). Each exporter keeps its own auth; the worker holds neither.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4320
+
+processors:
+  batch: {}
+
+exporters:
+  otlphttp/langfuse:
+    endpoint: ${env:LANGFUSE_HOST}/api/public/otel
+    headers:
+      Authorization: "${env:LANGFUSE_AUTH_HEADER}"
+      langfuse-project-id: "${env:LANGFUSE_PROJECT_ID}"
+      x-langfuse-ingestion-version: "4"
+  otlphttp/langsmith:
+    endpoint: https://api.smith.langchain.com/otel
+    headers:
+      x-api-key: "${env:LANGSMITH_API_KEY}"
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlphttp/langfuse, otlphttp/langsmith]

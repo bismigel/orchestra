@@ -15,6 +15,27 @@ worker pi  --OTLP/JSON-->  127.0.0.1:4318  --+-->  Langfuse
 - the collector can redact, sample and buffer;
 - one worker config, any backend (Langfuse, LangSmith, Phoenix) later.
 
+## Toggle it: `/traces`, or `orchestra-worker trace`
+
+The worker reads two config values: `ORCHESTRA_TRACE_BACKEND` and `ORCHESTRA_TRACE_ENDPOINT`. The pi picker `/traces`
+(writes the config the same way `/workermodel` picks a model) and the CLI set both:
+
+| backend | collector port | collector file |
+|---|---|---|
+| `off` | — | — |
+| `langfuse` | 4318 | `collector.yaml` |
+| `langsmith` | 4319 | `collector-langsmith.yaml` |
+| `both` | 4320 | `collector-both.yaml` |
+
+```
+/traces                 # picker: off / langfuse / langsmith / both
+/traces both            # or one word
+orchestra-worker trace  # show the current backend, endpoint and extension path
+```
+
+A switch applies to runs started after it; a run in flight keeps what it started with. Run the collector for the
+port you pick — the worker posts to it and the collector owns the credentials.
+
 ## Setup
 
 1. Install the telemetry extension **into the worker's agent dir**, so it is inside the sandbox:
@@ -34,15 +55,15 @@ worker pi  --OTLP/JSON-->  127.0.0.1:4318  --+-->  Langfuse
    ```sh
    LANGFUSE_HOST=http://langfuse.lan \
    LANGFUSE_PROJECT_ID=<project id> \
-   LANGFUSE_AUTH_HEADER="Basic $(printf '%s' "$PK:$SK" | base64 -w0)" \
+   LANGFUSE_AUTH_HEADER="Bearer $SK" \
    nix run nixpkgs#otelcol-contrib -- --config examples/tracing/collector.yaml
    ```
 
    `LANGFUSE_HOST` has no trailing slash. The exporter appends `/v1/traces` to `/api/public/otel`.
-   `LANGFUSE_AUTH_HEADER` is the **whole** Authorization value because builds differ: current docs say
-   `Bearer <secret>`, older builds use `Basic base64(<public>:<secret>)`. Both are a one-line env change, never a
-   guess in the YAML. The estate keeps the keys in the BWS item `langfuse-otel` (`public-key`, `secret-key`,
-   `project-id`); read them at start, do not copy them into a file.
+   `LANGFUSE_AUTH_HEADER` carries the **whole** Authorization value. The estate's build is verified as
+   `Bearer <secret-key>`; the env indirection is only so a different build is one line, not a YAML edit. The estate
+   keeps the keys in the BWS item `langfuse-otel` (`public-key`, `secret-key`, `project-id`); read them at start, do
+   not copy them into a file.
 
 3. Point the worker at the extension in `~/.config/orchestra/config.env`:
 
@@ -61,6 +82,18 @@ worker pi  --OTLP/JSON-->  127.0.0.1:4318  --+-->  Langfuse
 | tool spans: name, input, duration, result | tool hotspots; a run that is 80% `bash` is a spec problem |
 | compactions | the run climbing towards overflow is the one that stops writing the report |
 | session id = task | join a trace with `orchestra-worker history` / the exit code |
+
+## Two Langfuse requirements the collector cannot invent
+
+- **A root span per trace.** Langfuse will not render a trace correctly without one. The pi telemetry extension
+  creates a root span per prompt/run, so do not filter it out in the collector.
+- **`langfuse.session.id` on every span.** Filtering and grouping by session (our task id) needs the attribute on
+  all spans, not just the root. The extension puts the Pi session id on every span; orchestra passes
+  `--session-id "$task"`. If a trace ever appears ungrouped, add a collector `transform` that copies
+  `session.id`/`gen_ai.conversation.id` to `langfuse.session.id` on every span rather than changing the worker.
+
+If the estate's collector already fans out to VictoriaTraces and Langfuse, point `ORCHESTRA_TRACE_ENDPOINT` at that
+collector instead of running one of these; the worker only needs one OTLP base URL.
 
 ## Notes
 

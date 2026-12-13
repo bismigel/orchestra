@@ -38,13 +38,13 @@ main() {
   # A stub pi: this is a test of the argv, and CI has no pi installed.
   mkdir -p "$tmp/bin"; printf '#!/bin/sh\nexit 0\n' > "$tmp/bin/pi"; chmod +x "$tmp/bin/pi"
   ( die() { echo "$*"; exit 2; }; PATH="$tmp/bin:$PATH"; . "$root/lib/harness/pi.sh"
-    export ORCHESTRA_MODEL=fake/worker-1 ORCHESTRA_THINKING=off ORCHESTRA_TRACE_EXT=/x/trace.js
+    export ORCHESTRA_MODEL=fake/worker-1 ORCHESTRA_THINKING=off ORCHESTRA_TRACE_EXT=/x/trace.js ORCHESTRA_TRACE_BACKEND=langfuse
     argv=(); harness_argv argv t /tmp/s "p"
     case " ${argv[*]} " in *" -e /x/trace.js "*) exit 0 ;; *) exit 1 ;; esac ) \
     && ok "ORCHESTRA_TRACE_EXT loads the telemetry extension with -e" || bad "trace extension not loaded"
   ( die() { echo "$*"; exit 2; }; PATH="$tmp/bin:$PATH"; . "$root/lib/harness/pi.sh"
     unset ORCHESTRA_TRACE_EXT
-    export ORCHESTRA_MODEL=fake/worker-1 ORCHESTRA_THINKING=off
+    export ORCHESTRA_MODEL=fake/worker-1 ORCHESTRA_THINKING=off ORCHESTRA_TRACE_BACKEND=off
     argv=(); harness_argv argv t /tmp/s "p"
     case " ${argv[*]} " in *" -e "*) exit 1 ;; *) exit 0 ;; esac ) \
     && ok "no -e without ORCHESTRA_TRACE_EXT" || bad "unexpected -e"

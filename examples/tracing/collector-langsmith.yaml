@@ -1,0 +1,31 @@
+# LangSmith collector for the same worker stream. The worker posts to 127.0.0.1:4319; select it with
+# `orchestra-worker trace langsmith` (or /traces in pi).
+#
+#   LANGSMITH_API_KEY=lsv2_... nix run nixpkgs#otelcol-contrib -- --config examples/tracing/collector-langsmith.yaml
+#
+# LangSmith's OTLP base is https://api.smith.langchain.com/otel (EU/APAC/AWS variants differ); the exporter appends
+# /v1/traces. An agent is optional: send Langsmith-Agent-Id + Langsmith-Agent-Environment together or neither, and
+# never alongside Langsmith-Project.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4319
+
+processors:
+  batch: {}
+
+exporters:
+  otlphttp/langsmith:
+    endpoint: https://api.smith.langchain.com/otel
+    headers:
+      x-api-key: "${env:LANGSMITH_API_KEY}"
+      # Langsmith-Agent-Id: "pi-orchestra"
+      # Langsmith-Agent-Environment: "local"
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlphttp/langsmith]

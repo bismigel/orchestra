@@ -58,6 +58,34 @@ function profileSwitch(cwd, name) {
   });
 }
 
+const TRACE_BACKENDS = [
+  { name: "off", label: "off \u2014 no worker traces" },
+  { name: "langfuse", label: "langfuse \u2014 collector :4318 \u2192 Langfuse" },
+  { name: "langsmith", label: "langsmith \u2014 collector :4319 \u2192 LangSmith" },
+  { name: "both", label: "both \u2014 collector :4320 \u2192 Langfuse + LangSmith" },
+];
+
+function traceInfo(cwd) {
+  return new Promise((resolve) => {
+    execFile(BIN, ["trace", "--json"], { cwd, timeout: 5000 }, (err, stdout) => {
+      if (err) return resolve(null);
+      try {
+        resolve(JSON.parse(String(stdout)));
+      } catch {
+        resolve(null);
+      }
+    });
+  });
+}
+
+function traceSwitch(cwd, name) {
+  return new Promise((resolve) => {
+    execFile(BIN, ["trace", name], { cwd, timeout: 5000 }, (err, stdout, stderr) => {
+      resolve(err ? `could not switch: ${String(stderr || err.message).trim()}` : String(stdout).trim());
+    });
+  });
+}
+
 export default function (pi) {
   let timer = null;
   let last = { runs: [], running: 0 };
@@ -202,6 +230,54 @@ export default function (pi) {
       if (chosen.current) return ctx.ui.notify(`${chosen.name} is already the worker model`, "info");
       const out = await profileSwitch(cwd, chosen.name);
       ctx.ui.notify(`${out}\n(runs already started keep the model they started with)`, "info");
+    },
+  });
+
+  // /traces: worker tracing on/off and which collector, picked like /workermodel. A switch writes the user config
+  // (orchestra-worker trace <backend>), so it lasts for later runs; a run already in flight keeps what it started
+  // with. The collector owns the destination, so the worker never holds a backend credential.
+  pi.registerCommand("traces", {
+    description: "Pick worker tracing: off, langfuse, langsmith or both (or /traces <name>)",
+    getArgumentCompletions: (prefix) => {
+      const p = String(prefix || "");
+      const hits = TRACE_BACKENDS.map((b) => ({ value: b.name, label: b.label })).filter((i) =>
+        i.value.startsWith(p),
+      );
+      return hits.length ? hits : null;
+    },
+    handler: async (args, ctx) => {
+      const cwd = process.cwd();
+      const want = String(args || "").trim();
+      const info = await traceInfo(cwd);
+      if (!info)
+        return ctx.ui.notify("could not read worker tracing (orchestra-worker trace --json)", "error");
+
+      if (want) {
+        if (!TRACE_BACKENDS.some((b) => b.name === want))
+          return ctx.ui.notify(
+            `no trace backend '${want}' — have: ${TRACE_BACKENDS.map((b) => b.name).join(", ")}`,
+            "error",
+          );
+        return ctx.ui.notify(await traceSwitch(cwd, want), "info");
+      }
+
+      const line = (b) => `${b.name === info.backend ? "\u25cf" : " "} ${b.label}`;
+      if (!ctx.hasUI) {
+        for (const b of TRACE_BACKENDS) ctx.ui.notify(line(b), "info");
+        return;
+      }
+      const labels = TRACE_BACKENDS.map(line);
+      const picked = await ctx.ui.select(`Worker traces — current: ${info.backend}`, labels);
+      if (!picked) return;
+      const chosen = TRACE_BACKENDS[labels.indexOf(picked)];
+      if (!chosen) return;
+      if (chosen.name === info.backend) return ctx.ui.notify(`worker traces are already ${chosen.name}`, "info");
+      const out = await traceSwitch(cwd, chosen.name);
+      const note =
+        chosen.name !== "off" && !info.ext
+          ? "\nORCHESTRA_TRACE_EXT is empty: set it in ~/.config/orchestra/config.env, or nothing will be sent."
+          : "";
+      ctx.ui.notify(out + note + "\n(runs already started keep what they started with)", "info");
     },
   });
 
