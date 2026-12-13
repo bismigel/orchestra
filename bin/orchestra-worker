@@ -71,6 +71,7 @@ main() {
     edit) cmd_edit "$here" "$@" ;;
     stop) cmd_stop "$here" "$@" ;;
     review) cmd_review "$here" "$@" ;;
+    judge) cmd_judge "$here" "$@" ;;
     artifact) cmd_artifact "$here" "$@" ;;
     board) cmd_board "$here" "$@" ;;
     clean) cmd_clean "$here" "$@" ;;
@@ -82,7 +83,7 @@ main() {
     profile) cmd_profile "$here" "$@" ;;
     trace) cmd_trace "$here" "$@" ;;
     -h|--help|help|"") sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; return 0 ;;
-    *) die "unknown command: $cmd (try: run, status, watch, edit, stop, review, scout, decide, prove, land, clean, history, doctor, guide, profile, trace, board)" ;;
+    *) die "unknown command: $cmd (try: run, status, watch, edit, stop, review, judge, scout, decide, prove, land, clean, history, doctor, guide, profile, trace, board)" ;;
   esac
 }
 
@@ -128,6 +129,11 @@ load_config() {
   ORCHESTRA_ESCALATE_EXIT=${ORCHESTRA_ESCALATE_EXIT:-}
   # Concurrency: the field's default is one worker, two only with disjoint write sets. 0 removes the cap.
   ORCHESTRA_MAX_PARALLEL=${ORCHESTRA_MAX_PARALLEL:-2}
+  ORCHESTRA_QUEUE_TIMEOUT=${ORCHESTRA_QUEUE_TIMEOUT:-7200}       # --queue: max seconds to wait for a slot
+  ORCHESTRA_QUEUE_POLL=${ORCHESTRA_QUEUE_POLL:-5}                # --queue: seconds between slot checks
+  ORCHESTRA_JUDGE_PROFILE=${ORCHESTRA_JUDGE_PROFILE:-frontier}   # `judge`: an independent model profile
+  ORCHESTRA_JUDGE_TIMEOUT=${ORCHESTRA_JUDGE_TIMEOUT:-300}        # `judge`: seconds for the review turn
+  ORCHESTRA_JUDGE_MAX_DIFF=${ORCHESTRA_JUDGE_MAX_DIFF:-120000}   # `judge`: bytes of diff sent (then truncated)
   # GPU lane (malunggay-ai): one model holds the card, so a profile on a lane that is not loaded cannot start.
   # A profile may set ORCHESTRA_LANE=<lane>; the switch happens HERE, outside the sandbox, because the worker has no
   # kubectl, kubeconfig or ~/.config/bakuran. Empty ORCHESTRA_LANE_CMD turns the whole feature off.
@@ -215,7 +221,7 @@ lint_task_spec() {
 
 cmd_run() {
   local here=$1; shift
-  local task="" spec="" wt="" feedback="" prompt_spec="" dry=0 allow_stale=0 skip_lint=0 local_wt=0 lane_want="" allow_parallel=0
+  local task="" spec="" wt="" feedback="" prompt_spec="" dry=0 allow_stale=0 skip_lint=0 local_wt=0 lane_want="" allow_parallel=0 queue=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --spec) spec=${2:?}; shift 2 ;;
@@ -228,11 +234,12 @@ cmd_run() {
       --local-worktree) local_wt=1; shift ;;
       --lane) lane_want=${2:?}; shift 2 ;;
       --allow-parallel) allow_parallel=1; shift ;;
+      --queue) queue=1; shift ;;
       -*) die "unknown option $1" ;;
       *) [ -z "$task" ] || die "one task id only"; task=$1; shift ;;
     esac
   done
-  [ -n "$task" ] || die "usage: orchestra-worker run <task-id> (--spec <file> | --prompt <text>) [--worktree <dir>] [--feedback <file>] [--allow-stale] [--skip-lint] [--local-worktree] [--lane <name>] [--allow-parallel]"
+  [ -n "$task" ] || die "usage: orchestra-worker run <task-id> (--spec <file> | --prompt <text>) [--worktree <dir>] [--feedback <file>] [--allow-stale] [--skip-lint] [--local-worktree] [--lane <name>] [--allow-parallel] [--queue]"
   [[ $task =~ ^[A-Za-z0-9._-]+$ ]] || die "task id may contain letters, digits, . _ - only"
   if [ -n "$prompt_spec" ]; then
     [ -z "$spec" ] || die "--prompt and --spec are mutually exclusive"
@@ -242,7 +249,7 @@ cmd_run() {
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "run inside a git repository"
   load_config "$repo"
   apply_lane_override "$lane_want"
-  check_parallel "$here" "$repo" "${spec:--}" "$allow_parallel"
+  check_parallel "$here" "$repo" "${spec:--}" "$allow_parallel" "$queue"
   [ "$ORCHESTRA_WORKTREE_LOCAL" != 1 ] || local_wt=1
   local harness_file="$here/lib/harness/$ORCHESTRA_HARNESS.sh"
   case "$ORCHESTRA_HARNESS" in */*) harness_file=$(realpath -m "$ORCHESTRA_HARNESS") ;; esac   # a path: custom harness
@@ -978,15 +985,17 @@ escalate_profile() {
 # a running task owns. Worktrees isolate files, not two writers on the same path: the field's default is one worker,
 # two only when their Owns sets are disjoint. --allow-parallel is the explicit override and is logged.
 check_parallel() {
-  local here=$1 repo=$2 spec=$3 allow=$4
+  local here=$1 repo=$2 spec=$3 allow=$4 queue=${5:-0}
   local cap=${ORCHESTRA_MAX_PARALLEL:-2}
   if [ "$allow" = 1 ]; then
     log "warning: --allow-parallel: the write-set and concurrency guards are off for this run"
     return 0
   fi
   local base; base="$(dirname "$repo")/$(basename "$repo")-worktrees"
-  local msg
-  if ! msg=$(python3 -I - "$here/lib/task_lint.py" "$spec" "$cap" "$base" <<'PY'
+  local wait=${ORCHESTRA_QUEUE_TIMEOUT:-7200} poll=${ORCHESTRA_QUEUE_POLL:-5}
+  local t0=$SECONDS logged=0 msg
+  while :; do
+    if msg=$(python3 -I - "$here/lib/task_lint.py" "$spec" "$cap" "$base" <<'PY'
 import importlib.util, json, os, sys
 tl_path, spec, cap, base = sys.argv[1:]
 mod = importlib.util.spec_from_file_location("tl", tl_path)
@@ -1059,9 +1068,23 @@ for a in owns(spec):
                 print("worktrees isolate files, not two writers on the same path; wait, split the task, or --allow-parallel.")
                 sys.exit(2)
 PY
-  ); then
-    die "$msg"
-  fi
+    ); then
+      return 0
+    fi
+    # Refused: without --queue this is the decision. With it, wait for a running task to finish (a slot to free, or
+    # an overlapping writer to end) and re-check; the guard is always the authority, the queue only retries it.
+    [ "$queue" = 1 ] || die "$msg"
+    if [ $((SECONDS - t0)) -ge "$wait" ]; then
+      die "$msg (queued for ${wait}s; raise ORCHESTRA_QUEUE_TIMEOUT to wait longer)"
+    fi
+    if [ "$logged" = 0 ]; then
+      log "queued: $(printf '%s' "$msg" | head -1) — waiting up to ${wait}s"
+      logged=1
+    elif [ $(((SECONDS - t0) % 60)) -lt "$poll" ]; then
+      log "queued: still waiting (${SECONDS}s elapsed)"
+    fi
+    sleep "$poll"
+  done
 }
 
 # apply_lane_override <lane>: --lane picks a lane per run without a profile. The lane's model comes from
@@ -2138,6 +2161,112 @@ cmd_guide() {
           if (n == want) { on = 1; lvl = l } }
         on' "$f" ;;
   esac
+}
+
+# judge_profile <name> <repo>: the model a judge profile resolves to, or empty. Runs in a subshell so this session's
+# ORCHESTRA_MODEL cannot validate a profile it does not own.
+judge_profile() {
+  local name=$1 repo=$2 g="${XDG_CONFIG_HOME:-$HOME/.config}/orchestra/config.env" cfg
+  ( unset ORCHESTRA_MODEL; export ORCHESTRA_MODEL_PROFILE="$name"
+    for cfg in "$repo/.orchestra/config.env" "$g"; do [ -f "$cfg" ] && . "$cfg" >/dev/null 2>&1; done
+    printf '%s' "${ORCHESTRA_MODEL:-}" )
+}
+
+# cmd_judge: an independent model reviews a finished run, read-only, on a different profile. It is advisory: the
+# proof gate and the human decision stay authoritative. The judge runs on the host (like doctor --probe), so it uses
+# the host's provider auth and never the worker's key.
+cmd_judge() {
+  local here=$1; shift
+  local task="" wt="" profile="" dry=0 json=0
+  while [ $# -gt 0 ]; do case "$1" in
+    --profile) profile=${2:?}; shift 2 ;;
+    --worktree) wt=${2:?}; shift 2 ;;
+    --dry-run) dry=1; shift ;;
+    --json) json=1; shift ;;
+    -*) die "unknown option $1" ;;
+    *) [ -z "$task" ] || die "one task id only"; task=$1; shift ;;
+  esac; done
+  [ -n "$task" ] || die "usage: orchestra-worker judge <task-id> [--profile <name>] [--worktree <dir>] [--dry-run] [--json]"
+  local repo state; task_setup "$task" "$wt"
+  profile=${profile:-${ORCHESTRA_JUDGE_PROFILE:-frontier}}
+  local model; model=$(judge_profile "$profile" "$repo")
+  [ -n "$model" ] || die "judge profile '$profile' is not defined in the config, or set ORCHESTRA_JUDGE_PROFILE"
+
+  local spec report diff f
+  spec=$(spec_file "$wt" "$task")
+  report="$state/report.json"
+  diff=$( { git -C "$wt" diff HEAD --no-color 2>/dev/null || true
+            git -C "$wt" ls-files --others --exclude-standard 2>/dev/null | while IFS= read -r f; do
+              printf 'diff --git a/%s b/%s\nnew file\n--- /dev/null\n+++ b/%s\n' "$f" "$f" "$f"
+              sed 's/^/+/' "$wt/$f" 2>/dev/null
+            done; } )
+  local cap=${ORCHESTRA_JUDGE_MAX_DIFF:-120000}
+  if [ ${#diff} -gt "$cap" ]; then diff=${diff:0:$cap}; diff+=$'\n\n[diff truncated at '"$cap"' bytes]'; fi
+
+  local prompt; prompt=$(cat "$here/prompts/judge.md" 2>/dev/null)
+  prompt+=$'\n\n## Spec\n'; prompt+=$(cat "$spec" 2>/dev/null || echo '(no spec)')
+  prompt+=$'\n\n## Report\n'; prompt+=$(cat "$report" 2>/dev/null || echo '(no report)')
+  prompt+=$'\n\n## Diff\n'; prompt+=$diff
+
+  if [ "$dry" = 1 ]; then
+    printf 'judge: %s (profile %s)\n' "$model" "$profile"
+    printf 'prompt: %d bytes (diff %d, cap %d)\n' "${#prompt}" "${#diff}" "$cap"
+    return 0
+  fi
+
+  local out rc=0
+  out=$(cd "$wt" && timeout "${ORCHESTRA_JUDGE_TIMEOUT:-300}" \
+        pi -p --mode json --model "$model" --models "$model" --thinking high \
+        --no-mcp --no-extensions --no-skills --no-prompt-templates --no-approve \
+        --tools read,grep,find,ls "$prompt" 2>"$state/judge.err") || rc=$?
+  if [ "$rc" != 0 ] && [ -z "$out" ]; then
+    die "judge failed (exit $rc): $(tail -1 "$state/judge.err" 2>/dev/null)"
+  fi
+  python3 -I - "$out" "$state/judge.json" "$model" "$profile" <<'PY'
+import json, re, sys
+raw, path, model, profile = sys.argv[1:]
+text = ""
+for line in raw.splitlines():
+    try:
+        event = json.loads(line)
+    except ValueError:
+        continue
+    msg = event.get("message") or {}
+    if event.get("type") == "message_end" and msg.get("role") == "assistant":
+        content = msg.get("content")
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list):
+            parts = [x.get("text", "") for x in content if isinstance(x, dict) and x.get("type") == "text"]
+            if parts:
+                text = "\n".join(parts)
+verdict = None
+for match in re.finditer(r"\{.*\}", text, re.S):
+    try:
+        candidate = json.loads(match.group(0))
+    except ValueError:
+        continue
+    if isinstance(candidate, dict) and "verdict" in candidate:
+        verdict = candidate
+record = {
+    "model": model,
+    "profile": profile,
+    "verdict": (verdict or {}).get("verdict", "unknown"),
+    "blocking": (verdict or {}).get("blocking", []),
+    "findings": (verdict or {}).get("findings", []),
+    "raw": text[-20000:],
+}
+with open(path, "w") as f:
+    json.dump(record, f, indent=1)
+print("judge: %s (%s, profile %s)" % (record["verdict"], model, profile))
+for item in record["blocking"][:10]:
+    print("  BLOCKING  %s" % item)
+for item in record["findings"][:10]:
+    print("  finding   %s" % item)
+if record["verdict"] == "unknown":
+    print("  (no JSON verdict; raw answer in %s)" % path)
+PY
+  [ "$json" = 0 ] || cat "$state/judge.json"
 }
 
 # cmd_artifact: collect one task's report, diff and proofs as an artifact (lib/artifact.py, installed separately).

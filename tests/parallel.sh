@@ -97,6 +97,24 @@ out=$("$WORKER" run T12 --spec "$TMP/disjoint.md" --dry-run --allow-parallel 2>&
 [ "$rc" = 0 ] && ok "--allow-parallel overrides both guards" || bad "--allow-parallel refused (rc $rc): $out"
 grep -qF -- "warning: --allow-parallel" <<<"$out" && ok "--allow-parallel is logged" || bad "no override warning: $out"
 
+# --queue: wait for a slot instead of refusing, and time out with the guard's reason.
+rm -rf "$BASE/T02"
+( sleep 1; rm -f "$BASE/T01/.orchestra/run.json" ) &
+out=$(env ORCHESTRA_MAX_PARALLEL=1 ORCHESTRA_QUEUE_POLL=1 "$WORKER" run T13 --spec "$TMP/disjoint.md" --dry-run --queue 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q "queued:" <<<"$out" && ok "--queue waits for a slot and then runs" || bad "queue run rc $rc: $out"
+
+mkdir -p "$BASE/T01/.orchestra"
+python3 -I - "$BASE/T01/.orchestra/run.json" "$LIVE" <<'PY'
+import json, sys, time
+path, pid = sys.argv[1:]
+json.dump({"task": "T01", "pid": int(pid), "run": 1, "worktree": path.rsplit("/.orchestra/", 1)[0],
+           "model": "fake/worker-1", "harness": "fixture", "profile": "dev", "kind": "run",
+           "started": int(time.time()), "started_at": "2026-01-01T00:00:00Z"}, open(path, "w"))
+PY
+out=$(env ORCHESTRA_MAX_PARALLEL=1 ORCHESTRA_QUEUE_TIMEOUT=1 ORCHESTRA_QUEUE_POLL=1 "$WORKER" run T14 --spec "$TMP/disjoint.md" --dry-run --queue 2>&1); rc=$?
+[ "$rc" = 2 ] && grep -q "queued for 1s" <<<"$out" && ok "--queue times out with the guard's reason" || bad "queue timeout rc $rc: $out"
+rm -rf "$BASE/T01"
+
 # Escalation: one failed proof must retry once on the stronger profile, and only once.
 kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
 rm -rf "$BASE/T01" "$BASE/T02"

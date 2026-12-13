@@ -139,6 +139,11 @@ It prints one row per run: the model that answered, exit, wall time, input/outpu
 cost. Read it as: did it report (exit 0), and how much wall time and context did it take. A local row's cost is $0
 by construction, so cost only separates the cloud tiers. One run is an anecdote; three is a sample.
 
+An eval suite is the regression view: `examples/eval.sh <suite-dir> <profile...>` runs every spec under every
+profile, appends one JSONL row per run, and prints pass rate, median wall time, cost and tokens per profile.
+`EVAL_BASELINE=<previous.jsonl>` adds regressions — fewer passes, or a median 1.5x slower. Keep the suite fixed and
+small; [examples/evals](examples/evals/README.md) has the format and a starter.
+
 One measured sample (the bundled `hello` task, one run each, 2026-12-13). **This is an estimate, not a benchmark
 result**: one run per tier, one task, one machine at one moment. Wall time in particular moves with cache warmth and
 who else is on the card; tokens move with the model's own choices. Compare exit codes first — a faster wrong answer is
@@ -237,6 +242,7 @@ carefully — `orchestra-plan` front-loads the decisions, and specs that leave n
 | `orchestra-worker edit <id> [file...]` | open the files the run touched in `$ORCHESTRA_EDITOR`/`$VISUAL`/`$EDITOR` (`--all`: the worktree) |
 | `orchestra-worker stop <id>` / `orchestra-worker stop --all` | SIGTERM a running worker; the card still prints and the claim is released |
 | `orchestra-worker review <id>` | one-screen digest of a finished run (`--json`) |
+| `orchestra-worker judge <id> [--profile <name>]` | an independent read-only model reviews the spec, report and diff (`--json`, `--dry-run`); advisory, not a gate |
 | `orchestra-worker diff <id>` | the review diff, generated files in the stat only (`--rendered` for `ORCHESTRA_RENDER_CMD`) |
 | `orchestra-worker prove <id>` | the gate and the spec's `proof:` lines, bound to the exact code |
 | `orchestra-worker land <id>` | rebase, squash, prove, push with `Proof:` trailers (`--pr` for protected branches) |
