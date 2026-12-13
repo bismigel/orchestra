@@ -95,8 +95,8 @@ A local reader should not be named by the model it happens to serve: on a host w
 | profile | model | what it is |
 |---|---|---|
 | `auto` | `malunggay-ai/local-auto` | the gateway router: picks a loaded local reader |
-| `xtx` | `malunggay-ai/local-xtx` | the gaming PC, qwen4 at 65536 ctx |
-| `a4500` | `malunggay-ai/local-a4500` | the A4500, whichever lane is loaded |
+| `xtx` | `malunggay-ai/local-xtx` | the RX 7900 XTX host: Qwen4-35B-A3B IQ4R v4, 65k ctx, 8 slots |
+| `a4500` | `malunggay-ai/local-a4500` | the A4500, whichever lane is loaded (gemma-4-26B at 131k when it is) |
 
 A model or lane swap is then one line in the gateway config and no client change: set and forget. A new alias is
 **two** changes — the gateway config *and* every client key's model allowlist (LiteLLM keeps allowlists in Postgres,
@@ -123,20 +123,26 @@ result**: one run per tier, one task, one machine at one moment. Wall time in pa
 who else is on the card; tokens move with the model's own choices. Compare exit codes first — a faster wrong answer is
 not a win.
 
-| profile | model | exit | wall | in | out | responses | cost |
+| profile | reader (where) | exit | wall | in | out | responses | cost |
 |---|---|---|---|---|---|---|---|
-| `deepseek` | deepseek-flash | 0 | 179s | 5.7k | 2.9k | 12 | $0.0057 |
-| `frontier` | deepseek-v4-pro | 0 | 29s | 7.9k | 2.3k | 9 | $0.0222 |
-| `xtx` | local-xtx | 0 | 8s | 9.1k | 1.3k | 5 | $0.0000 |
+| `deepseek` | deepseek-flash (cloud) | 0 | 179s | 5.7k | 2.9k | 12 | $0.0057 |
+| `frontier` | deepseek-v4-pro (cloud) | 0 | 29s | 7.9k | 2.3k | 9 | $0.0222 |
+| `xtx` | **local-xtx**: Qwen4-35B-A3B IQ4R v4 on the RX 7900 XTX, 65k ctx, 8 slots | 0 | 8s | 9.1k | 1.3k | 5 | $0.00 (local) |
+| `a4500` | **local-a4500**: the A4500 lane — gemma-4-26B at 131k when loaded | — | — | — | — | — | lane off: 503 |
+| `neon` † | Gemini 4 Neon low (Antigravity, subscription) | 0 | ~17s | 19.1k | 0.9k | 3 calls | $0 marginal; ~$0.023–0.049 metered |
 
-All three finished. In this one sample the local lane was the fastest and free, the frontier spent 4x the cheap
-model's dollars to finish in a sixth of its wall time, and the cheap model took the longest. Read that as an
+All three worker rows finished. In this one sample the local lane was the fastest and free, the frontier spent 4x the
+cheap model's dollars to finish in a sixth of its wall time, and the cheap model took the longest. Read that as an
 indication, not a ranking: a task that needs the stronger reader is not one the local lane can do at any speed, and
 one run cannot separate a model from a cold cache.
 
-The frontier row is a **built-in provider** (`deepseek/deepseek-v4-pro`). Antigravity models such as Gemini 4 Neon come
-from a pi extension, and a worker runs `pi --no-extensions` — so Neon cannot be a worker row without changing the
-worker's contract. Bench it outside the sandbox with the same spec if you want the comparison, and label it as such.
+† **The Neon row is a baseline, not a worker row.** It was run through `AskAntigravity` in a scratch repository with
+the same spec — no sandbox, worktree, checklist or proof gate — so its wall time and token count are not directly
+comparable to the three worker rows. Its tokens are agy's own ACP estimate (`usageEstimate: "estimate"`); the
+subscription makes the marginal cost zero, and the metered range is those tokens priced at $1–2 in / $5–12 out per
+million. To make the number exact, set `modelOverrides.<id>.cost` in pi's `models.json`.
+
+Neon cannot be an orchestra row at all: it comes from a pi extension, and a worker runs `pi --no-extensions`.
 
 Pin the check when comparing tiers (`BENCH_CHECKS='python3 -m unittest discover -s hello -v'`). Without it a worker
 may run the whole repository gate, and a missing lint tool turns a good task into exit 4 — a difference in the
