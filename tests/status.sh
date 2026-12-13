@@ -17,8 +17,9 @@ REPO="$TMP/repo"; mkdir -p "$REPO" "$TMP/repo-worktrees/T01/.orchestra" "$TMP/re
 git -C "$REPO" init -q 2>/dev/null || true
 git -C "$REPO" rev-parse --show-toplevel >/dev/null || { echo "fixture is not a git repo"; exit 1; }
 
-# A process that is definitely alive, and a pid that definitely is not.
-sleep 300 & LIVE=$!
+# A process that is definitely alive and records SIGTERM with exit 42, and a pid that definitely is not.
+# TERM, not INT: a background job inherits SIGINT ignored, which is exactly why `stop` sends TERM.
+bash -c 'trap "exit 42" TERM; while :; do sleep 0.2; done' & LIVE=$!
 DEAD=999999
 python3 -I - "$TMP/repo-worktrees/T01/.orchestra/run.json" "$LIVE" <<'PY'
 import json, sys, time
@@ -62,6 +63,13 @@ grep -q "T02" <<<"$(cd "$REPO" && "$WORKER" status 2>&1 >/dev/null)" && ok "stal
 
 grep -q "T03 .*2 compactions" <<<"$out" && ok "status shows live context pressure" || bad "no compaction count: $out"
 
+grep -q "MODEL" <<<"$out" && ok "status has a model column" || bad "no model column: $out"
+grep -q "T01 .*deepseek-flash" <<<"$out" && ok "the model that answered is shown" || bad "model missing from row: $out"
+
+# edit with no editor and no terminal prints the paths instead of failing: usable in a script.
+edit_out=$(cd "$REPO" && env -u EDITOR -u VISUAL -u ORCHESTRA_EDITOR "$WORKER" edit T01 2>/dev/null)
+grep -q "repo-worktrees/T01" <<<"$edit_out" && ok "edit prints the worktree when there is no editor" || bad "edit printed: $edit_out"
+
 js=$(cd "$REPO" && "$WORKER" status --json 2>/dev/null)
 python3 -I - "$js" <<'PY'
 import json, sys
@@ -97,6 +105,16 @@ PY
 [ -f "$TMP/repo-worktrees/T02/.orchestra/run.json" ] && bad "--prune left a stale file" || ok "--prune removes a stale file"
 out=$(cd "$REPO" && "$WORKER" status 2>/dev/null)
 grep -q "T02" <<<"$out" && bad "pruned run still listed" || ok "pruned run no longer listed"
+
+# stop: TERM the live run. The fixture traps TERM and exits 42, so the signal is observable.
+out=$(cd "$REPO" && "$WORKER" stop T01 2>&1)
+grep -q "TERM -> T01" <<<"$out" && ok "stop signals the running task" || bad "stop said: $out"
+# A killed child is a zombie until reaped, and kill -0 still succeeds on a zombie: wait for the trap's exit code.
+for _ in $(seq 1 30); do kill -0 "$LIVE" 2>/dev/null || break; sleep 0.1; done
+wait "$LIVE" 2>/dev/null; stop_rc=$?
+[ "$stop_rc" = 42 ] && ok "the process took the TERM (exit 42)" || { kill -9 "$LIVE" 2>/dev/null; bad "stopped process exit $stop_rc, want 42"; }
+out=$(cd "$REPO" && "$WORKER" stop T99 2>&1); rc=$?
+[ "$rc" != 0 ] && ok "stop with no such run is an error" || bad "stop T99 exited 0"
 
 kill "$LIVE" 2>/dev/null || true
 printf 'status: %d passed, %d failed\n' "$pass" "$fail"
