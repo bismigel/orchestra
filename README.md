@@ -87,6 +87,12 @@ single run (pi: the `profile` parameter on `orchestra_run`, or `/workermodel`).
   retried, and the card says which attempt it is.
 - **Proof of a model**: `doctor --probe` makes one real turn per profile (primary and fallback), because a renamed or
   removed model is otherwise invisible — the only proof is *which* model answered.
+- **Two workers, and only when disjoint**: `ORCHESTRA_MAX_PARALLEL` (default 2) refuses a third run, and a run whose
+  spec's `Owns` paths overlap a running task's is refused even below the cap. Worktrees isolate files, not two writers
+  on the same path. `--allow-parallel` is the one-run override and says so in the log.
+- **Escalate a failed proof**: `ORCHESTRA_ESCALATE_PROFILE` retries **once** on a stronger profile when the run fails
+  its own `proof:` checks (exit 6) — same worktree, a new run number, real money. A loop is impossible: the escalated
+  run carries `ORCHESTRA_ESCALATE_FROM` and cannot escalate again.
 
 ### Local models
 A local reader should not be named by the model it happens to serve: on a host whose lanes change, scope the alias by
@@ -206,7 +212,7 @@ carefully — `orchestra-plan` front-loads the decisions, and specs that leave n
 ## Commands
 | Command | What it does |
 |---|---|
-| `orchestra-worker run <id> --spec <file>` | one worker run (`--feedback <file>` next round, `--prompt "<text>"` ad hoc, `--lane <name>`) |
+| `orchestra-worker run <id> --spec <file>` | one worker run (`--feedback <file>` next round, `--prompt "<text>"` ad hoc, `--lane <name>`, `--allow-parallel`) |
 | `orchestra-worker scout <id> --spec <draft>` | read-only check of a draft spec against the code (`--state` for a live snapshot) |
 | `orchestra-worker status` / `orchestra-worker watch` | what is running, its model, action and cost (`--json`, `--prune`) |
 | `orchestra-worker edit <id> [file...]` | open the files the run touched in `$ORCHESTRA_EDITOR`/`$VISUAL`/`$EDITOR` (`--all`: the worktree) |
