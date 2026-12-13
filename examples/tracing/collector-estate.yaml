@@ -1,0 +1,30 @@
+# Host forwarder to the estate OTel collector. The worker posts to 127.0.0.1:4318 with no credential; this process
+# adds the estate's ingestion token and forwards to the LAN collector, which fans out to VictoriaTraces + Langfuse.
+# That keeps the token out of the worker sandbox. Select it with `orchestra-worker trace estate` (alias `both`).
+#
+#   OTEL_AUTH_HEADER="Bearer <otel-ingest-token from BWS>" \
+#   nix run nixpkgs#otelcol-contrib -- --config examples/tracing/collector-estate.yaml
+#
+# OTEL_AUTH_HEADER is NOT the Langfuse secret: it gates ingestion into the estate. The collector holds the Langfuse
+# key for its own hop. The base is the LB service on kube-vip; the exporter appends /v1/traces.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+processors:
+  batch: {}
+
+exporters:
+  otlphttp/estate:
+    endpoint: http://192.168.10.87:4318
+    headers:
+      Authorization: "${env:OTEL_AUTH_HEADER}"
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlphttp/estate]

@@ -1,10 +1,11 @@
-# Both backends from one worker stream, for a side-by-side comparison. The worker posts to 127.0.0.1:4320; select it
-# with `orchestra-worker trace both` (or /traces in pi). Each exporter keeps its own auth; the worker holds neither.
+# Both backends from one LOCAL stream, for a side-by-side comparison when there is no estate collector. The worker
+# posts to 127.0.0.1:4330; select it by setting ORCHESTRA_TRACE_ENDPOINT directly. With the estate collector, use
+# `trace estate` instead — the estate does the fan-out, and this file is unnecessary.
 receivers:
   otlp:
     protocols:
       http:
-        endpoint: 127.0.0.1:4320
+        endpoint: 127.0.0.1:4330
 
 processors:
   batch: {}

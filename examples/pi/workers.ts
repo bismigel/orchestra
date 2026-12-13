@@ -60,9 +60,9 @@ function profileSwitch(cwd, name) {
 
 const TRACE_BACKENDS = [
   { name: "off", label: "off \u2014 no worker traces" },
-  { name: "langfuse", label: "langfuse \u2014 collector :4318 \u2192 Langfuse" },
-  { name: "langsmith", label: "langsmith \u2014 collector :4319 \u2192 LangSmith" },
-  { name: "both", label: "both \u2014 collector :4320 \u2192 Langfuse + LangSmith" },
+  { name: "estate", label: "estate \u2014 forwarder :4318 \u2192 VictoriaTraces + Langfuse (LAN)" },
+  { name: "langsmith", label: "langsmith \u2014 collector :4319 \u2192 LangSmith (direct comparison)" },
+  { name: "langfuse", label: "langfuse \u2014 collector :4320 \u2192 Langfuse (direct, no estate)" },
 ];
 
 function traceInfo(cwd) {

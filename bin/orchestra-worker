@@ -1681,10 +1681,10 @@ cmd_trace() {
   local name=$1 ep
   case "$name" in
     off) ep="" ;;
-    langfuse) ep="http://127.0.0.1:4318" ;;
-    langsmith) ep="http://127.0.0.1:4319" ;;
-    both) ep="http://127.0.0.1:4320" ;;
-    *) die "unknown trace backend '$name' (off | langfuse | langsmith | both)" ;;
+    estate|both) ep="http://127.0.0.1:4318" ;;      # host forwarder -> estate collector (VictoriaTraces + Langfuse)
+    langsmith) ep="http://127.0.0.1:4319" ;;        # direct, for a side-by-side comparison
+    langfuse) ep="http://127.0.0.1:4320" ;;         # direct, when there is no estate collector
+    *) die "unknown trace backend '$name' (off | estate | langsmith | langfuse)" ;;
   esac
   [ -f "$g" ] || die "no user config at $g (copy config/config.example.env to start one)"
   python3 -I - "$g" "$name" "$ep" <<'PYTRACE'

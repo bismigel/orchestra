@@ -1,5 +1,6 @@
-# A local OpenTelemetry collector for orchestra workers. The worker's pi posts OTLP/JSON to 127.0.0.1:4318; this
-# collector adds the Langfuse credentials, so they never enter the worker sandbox.
+# A local OpenTelemetry collector for orchestra workers, talking to Langfuse DIRECTLY (no estate collector). The worker's pi posts OTLP/JSON to 127.0.0.1:4318; this
+# collector adds the Langfuse credentials, so they never enter the worker sandbox. The worker selects it with
+# `orchestra-worker trace langfuse` (port 4320).
 #
 #   LANGFUSE_HOST=http://langfuse.lan          # or https://cloud.langfuse.com
 #   LANGFUSE_PROJECT_ID=<project id> \
@@ -15,7 +16,7 @@ receivers:
   otlp:
     protocols:
       http:
-        endpoint: 127.0.0.1:4318
+        endpoint: 127.0.0.1:4320
 
 processors:
   batch: {}

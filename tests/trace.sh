@@ -26,12 +26,12 @@ PY
 
 "$W" trace langfuse >/dev/null 2>&1
 grep -qx 'ORCHESTRA_TRACE_BACKEND=langfuse' "$CONF" && ok "trace langfuse writes the backend" || bad "backend not written"
-grep -qx 'ORCHESTRA_TRACE_ENDPOINT=http://127.0.0.1:4318' "$CONF" && ok "trace langfuse writes the collector port" || bad "endpoint not written"
+grep -qx 'ORCHESTRA_TRACE_ENDPOINT=http://127.0.0.1:4320' "$CONF" && ok "trace langfuse writes the direct collector port" || bad "endpoint not written"
 out=$("$W" trace 2>/dev/null)
-grep -q '^trace: langfuse -> http://127.0.0.1:4318$' <<<"$out" && ok "trace shows the current backend and endpoint" || bad "trace output: $out"
+grep -q '^trace: langfuse -> http://127.0.0.1:4320$' <<<"$out" && ok "trace shows the current backend and endpoint" || bad "trace output: $out"
 
-"$W" trace both >/dev/null 2>&1
-grep -qx 'ORCHESTRA_TRACE_ENDPOINT=http://127.0.0.1:4320' "$CONF" && ok "both uses the fan-out collector port" || bad "both port wrong"
+"$W" trace estate >/dev/null 2>&1
+grep -qx 'ORCHESTRA_TRACE_ENDPOINT=http://127.0.0.1:4318' "$CONF" && ok "estate uses the forwarder port" || bad "estate port wrong"
 
 "$W" trace off >/dev/null 2>&1
 grep -qx 'ORCHESTRA_TRACE_BACKEND=off' "$CONF" && grep -qx 'ORCHESTRA_TRACE_ENDPOINT=' "$CONF" \

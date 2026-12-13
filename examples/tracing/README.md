@@ -23,9 +23,10 @@ The worker reads two config values: `ORCHESTRA_TRACE_BACKEND` and `ORCHESTRA_TRA
 | backend | collector port | collector file |
 |---|---|---|
 | `off` | — | — |
-| `langfuse` | 4318 | `collector.yaml` |
-| `langsmith` | 4319 | `collector-langsmith.yaml` |
-| `both` | 4320 | `collector-both.yaml` |
+| `estate` (alias `both`) | 4318 | `collector-estate.yaml` — host forwarder to the estate collector |
+| `langsmith` | 4319 | `collector-langsmith.yaml` — direct, for the comparison |
+| `langfuse` | 4320 | `collector.yaml` — direct, when there is no estate collector |
+| — | 4330 | `collector-both.yaml` — local fan-out, only if there is no estate collector |
 
 ```
 /traces                 # picker: off / langfuse / langsmith / both
@@ -35,6 +36,11 @@ orchestra-worker trace  # show the current backend, endpoint and extension path
 
 A switch applies to runs started after it; a run in flight keeps what it started with. Run the collector for the
 port you pick — the worker posts to it and the collector owns the credentials.
+
+**The estate path is `estate`.** The host forwarder (`collector-estate.yaml`) posts to the estate OTel collector on
+the LAN with the ingestion token; the estate collector fans out to VictoriaTraces and Langfuse. That token is **not**
+the Langfuse secret: it gates ingestion into the estate, and the collector holds the Langfuse key for its own hop. The
+worker never sees either, which is why there is a forwarder instead of pointing the worker at the LAN collector.
 
 ## Setup
 
