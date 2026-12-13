@@ -2,7 +2,7 @@
 # orchestra-worker: run one sandboxed worker agent on one task, then check what it did.
 #
 #   orchestra-worker run <task-id> --spec <file> [--worktree <dir>] [--feedback <file>] [--dry-run] [--allow-stale]
-#                                             [--skip-lint] [--local-worktree]
+#                                             [--skip-lint] [--local-worktree] [--allow-parallel]
 #   orchestra-worker run <task-id> --prompt "<text>" [--worktree <dir>] [--dry-run] [--local-worktree]
 #   orchestra-worker summary <task-id> [--worktree <dir>]
 #   orchestra-worker diff <task-id> [--worktree <dir>] [--stat] [--rendered]
@@ -117,6 +117,14 @@ load_config() {
   ORCHESTRA_FALLBACK_ON=${ORCHESTRA_FALLBACK_ON:-timeout,no-report,error}
   ORCHESTRA_FALLBACK_FROM=${ORCHESTRA_FALLBACK_FROM:-}                # set on the fallback run: no second retry
   ORCHESTRA_FALLBACK_EXIT=${ORCHESTRA_FALLBACK_EXIT:-}                # the exit of the attempt that fell back
+  # Escalation: one retry on a stronger profile when a run fails its OWN proofs (exit 6). Cheap-first is the field's
+  # cost pattern; without this, a proof failure is a dead end and the orchestrator re-runs by hand.
+  ORCHESTRA_ESCALATE_PROFILE=${ORCHESTRA_ESCALATE_PROFILE:-}          # empty: never escalate
+  ORCHESTRA_ESCALATE_ON=${ORCHESTRA_ESCALATE_ON:-6}                   # exit codes that escalate (proof failure)
+  ORCHESTRA_ESCALATE_FROM=${ORCHESTRA_ESCALATE_FROM:-}                # set on the escalated run: no second retry
+  ORCHESTRA_ESCALATE_EXIT=${ORCHESTRA_ESCALATE_EXIT:-}
+  # Concurrency: the field's default is one worker, two only with disjoint write sets. 0 removes the cap.
+  ORCHESTRA_MAX_PARALLEL=${ORCHESTRA_MAX_PARALLEL:-2}
   # GPU lane (malunggay-ai): one model holds the card, so a profile on a lane that is not loaded cannot start.
   # A profile may set ORCHESTRA_LANE=<lane>; the switch happens HERE, outside the sandbox, because the worker has no
   # kubectl, kubeconfig or ~/.config/bakuran. Empty ORCHESTRA_LANE_CMD turns the whole feature off.
@@ -201,7 +209,7 @@ lint_task_spec() {
 
 cmd_run() {
   local here=$1; shift
-  local task="" spec="" wt="" feedback="" prompt_spec="" dry=0 allow_stale=0 skip_lint=0 local_wt=0 lane_want=""
+  local task="" spec="" wt="" feedback="" prompt_spec="" dry=0 allow_stale=0 skip_lint=0 local_wt=0 lane_want="" allow_parallel=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --spec) spec=${2:?}; shift 2 ;;
@@ -213,11 +221,12 @@ cmd_run() {
       --skip-lint) skip_lint=1; shift ;;
       --local-worktree) local_wt=1; shift ;;
       --lane) lane_want=${2:?}; shift 2 ;;
+      --allow-parallel) allow_parallel=1; shift ;;
       -*) die "unknown option $1" ;;
       *) [ -z "$task" ] || die "one task id only"; task=$1; shift ;;
     esac
   done
-  [ -n "$task" ] || die "usage: orchestra-worker run <task-id> (--spec <file> | --prompt <text>) [--worktree <dir>] [--feedback <file>] [--allow-stale] [--skip-lint] [--local-worktree] [--lane <name>]"
+  [ -n "$task" ] || die "usage: orchestra-worker run <task-id> (--spec <file> | --prompt <text>) [--worktree <dir>] [--feedback <file>] [--allow-stale] [--skip-lint] [--local-worktree] [--lane <name>] [--allow-parallel]"
   [[ $task =~ ^[A-Za-z0-9._-]+$ ]] || die "task id may contain letters, digits, . _ - only"
   if [ -n "$prompt_spec" ]; then
     [ -z "$spec" ] || die "--prompt and --spec are mutually exclusive"
@@ -227,6 +236,7 @@ cmd_run() {
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || die "run inside a git repository"
   load_config "$repo"
   apply_lane_override "$lane_want"
+  check_parallel "$here" "$repo" "${spec:--}" "$allow_parallel"
   [ "$ORCHESTRA_WORKTREE_LOCAL" != 1 ] || local_wt=1
   local harness_file="$here/lib/harness/$ORCHESTRA_HARNESS.sh"
   case "$ORCHESTRA_HARNESS" in */*) harness_file=$(realpath -m "$ORCHESTRA_HARNESS") ;; esac   # a path: custom harness
@@ -377,7 +387,7 @@ print(t)' "$tpl")
     [ -n "$key" ] || die "no API key: set ORCHESTRA_KEY_CMD or export $ORCHESTRA_KEY_ENV"
   fi
 
-  log "task $task run $n: harness $ORCHESTRA_HARNESS, model $ORCHESTRA_MODEL, profile $ORCHESTRA_PROFILE, thinking $ORCHESTRA_THINKING, timeout $ORCHESTRA_TIMEOUT${ORCHESTRA_MAX_COST:+, max cost \$$ORCHESTRA_MAX_COST}${ORCHESTRA_MAX_CALLS:+, max calls $ORCHESTRA_MAX_CALLS}${ORCHESTRA_FALLBACK_FROM:+ (fallback from $ORCHESTRA_FALLBACK_FROM after exit ${ORCHESTRA_FALLBACK_EXIT:-?})}"
+  log "task $task run $n: harness $ORCHESTRA_HARNESS, model $ORCHESTRA_MODEL, profile $ORCHESTRA_PROFILE, thinking $ORCHESTRA_THINKING, timeout $ORCHESTRA_TIMEOUT${ORCHESTRA_MAX_COST:+, max cost \$$ORCHESTRA_MAX_COST}${ORCHESTRA_MAX_CALLS:+, max calls $ORCHESTRA_MAX_CALLS}${ORCHESTRA_FALLBACK_FROM:+ (fallback from $ORCHESTRA_FALLBACK_FROM after exit ${ORCHESTRA_FALLBACK_EXIT:-?})}${ORCHESTRA_ESCALATE_FROM:+ (escalated from $ORCHESTRA_ESCALATE_FROM after exit ${ORCHESTRA_ESCALATE_EXIT:-?})}"
   local progress; progress=$(progress_script "$harness_file")
   check_budget_setup "$progress"
   check_calls_setup "$progress"
@@ -932,6 +942,122 @@ fallback_profile() {
   esac
 }
 
+# profile_defined <name> <repo>: whether a case label for the profile exists in the user or repo config. Used before
+# escalating: an unknown profile would replace the run's own failure with a config error.
+profile_defined() {
+  local name=$1 repo=$2 cfg
+  for cfg in "${XDG_CONFIG_HOME:-$HOME/.config}/orchestra/config.env" "$repo/.orchestra/config.env"; do
+    [ -f "$cfg" ] || continue
+    grep -qE "^[[:space:]]*${name}\)" "$cfg" && return 0
+  done
+  return 1
+}
+
+# escalate_profile <rc> <repo>: print the profile to retry under after a failed proof, or nothing. One retry only;
+# bounded by ORCHESTRA_ESCALATE_ON and never the profile that just failed.
+escalate_profile() {
+  local rc=$1 repo=$2
+  [ -n "$ORCHESTRA_ESCALATE_PROFILE" ] || return 0
+  [ -z "$ORCHESTRA_ESCALATE_FROM" ] || return 0
+  case ",$ORCHESTRA_ESCALATE_ON," in *",$rc,"*) ;; *) return 0 ;; esac
+  [ "$ORCHESTRA_ESCALATE_PROFILE" != "${ORCHESTRA_MODEL_PROFILE:-direct}" ] || return 0
+  profile_defined "$ORCHESTRA_ESCALATE_PROFILE" "$repo" || {
+    log "escalation: profile '$ORCHESTRA_ESCALATE_PROFILE' is not defined; not escalating"
+    return 0
+  }
+  printf '%s' "$ORCHESTRA_ESCALATE_PROFILE"
+}
+
+# check_parallel <here> <repo> <spec|-> <allow>: refuse a run that would exceed ORCHESTRA_MAX_PARALLEL or write a path
+# a running task owns. Worktrees isolate files, not two writers on the same path: the field's default is one worker,
+# two only when their Owns sets are disjoint. --allow-parallel is the explicit override and is logged.
+check_parallel() {
+  local here=$1 repo=$2 spec=$3 allow=$4
+  local cap=${ORCHESTRA_MAX_PARALLEL:-2}
+  if [ "$allow" = 1 ]; then
+    log "warning: --allow-parallel: the write-set and concurrency guards are off for this run"
+    return 0
+  fi
+  local base; base="$(dirname "$repo")/$(basename "$repo")-worktrees"
+  local msg
+  if ! msg=$(python3 -I - "$here/lib/task_lint.py" "$spec" "$cap" "$base" <<'PY'
+import importlib.util, json, os, sys
+tl_path, spec, cap, base = sys.argv[1:]
+mod = importlib.util.spec_from_file_location("tl", tl_path)
+tl = importlib.util.module_from_spec(mod)
+mod.loader.exec_module(tl)
+
+def owns(path):
+    if not path or path == "-" or not os.path.isfile(path):
+        return []
+    try:
+        _, sections = tl.parse(path)
+        return [p for p, _ in tl.paths_in(sections.get("owns", ""))]
+    except Exception:
+        return []
+
+def alive(pid):
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+rows = []
+try:
+    names = os.listdir(base)
+except OSError:
+    names = []
+for name in names:
+    run = os.path.join(base, name, ".orchestra", "run.json")
+    try:
+        state = json.load(open(run))
+    except Exception:
+        continue
+    if state.get("kind", "run") != "run" or not alive(int(state.get("pid", 0))):
+        continue
+    rows.append((state.get("task", name), os.path.join(base, name, ".orchestra", "spec.md")))
+
+cap = int(cap or 2)
+if cap > 0 and len(rows) >= cap:
+    print("%d worker(s) already running (%s); at most %d at once (ORCHESTRA_MAX_PARALLEL)."
+          % (len(rows), ", ".join(t for t, _ in rows), cap))
+    print("finish or stop one (`orchestra-worker status`, `orchestra-worker stop <task>`), or override with --allow-parallel.")
+    sys.exit(2)
+
+def norm(p):
+    p = p.strip()
+    cut = len(p)
+    for ch in "*?[":
+        i = p.find(ch)
+        if i >= 0:
+            cut = min(cut, i)
+    p = p[:cut]
+    if p.endswith("/"):
+        p = p.rstrip("/")
+    elif cut < len(p):
+        p = os.path.dirname(p)
+    return p
+
+def clash(a, b):
+    a, b = norm(a), norm(b)
+    return bool(a and b) and (a == b or a.startswith(b + "/") or b.startswith(a + "/"))
+
+for a in owns(spec):
+    for task, other_spec in rows:
+        for b in owns(other_spec):
+            if clash(a, b):
+                print("%s is running and owns `%s`, which overlaps this spec's `%s`." % (task, b, a))
+                print("worktrees isolate files, not two writers on the same path; wait, split the task, or --allow-parallel.")
+                sys.exit(2)
+PY
+  ); then
+    die "$msg"
+  fi
+}
+
 # apply_lane_override <lane>: --lane picks a lane per run without a profile. The lane's model comes from
 # ORCHESTRA_LANE_MODELS (<lane>=<provider/model>,...); a lane missing from the map keeps the profile's model.
 apply_lane_override() {
@@ -1024,8 +1150,16 @@ resolve_lane() {
 # exec replaces this process, so the EXIT trap that normally releases it never runs.
 run_or_scout() {
   local cmd=$1 here=$2; shift 2
-  local rc=0 fb from
+  local rc=0 fb es from
   "cmd_$cmd" "$here" "$@" || rc=$?
+  es=$(escalate_profile "$rc" "$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")")
+  if [ -n "$es" ]; then
+    from=${ORCHESTRA_MODEL_PROFILE:-direct}
+    log "escalation: $from -> $es (after exit $rc: the run failed its own proofs)"
+    [ -z "${ORCHESTRA_LAST_STATE:-}" ] || rm -f "$ORCHESTRA_LAST_STATE/run.json"
+    exec env ORCHESTRA_MODEL_PROFILE="$es" ORCHESTRA_ESCALATE_FROM="$from" ORCHESTRA_ESCALATE_EXIT="$rc" \
+      ORCHESTRA_ESCALATE_PROFILE='' "$here/bin/orchestra-worker" "$cmd" "$@"
+  fi
   fb=$(fallback_profile "$rc")
   [ -n "$fb" ] || return "$rc"
   from=${ORCHESTRA_MODEL_PROFILE:-direct}
@@ -1258,8 +1392,11 @@ card_model() {
 # card_fallback [<suffix>]: the fallback line both end cards print, so a retry is never silent on either one; prints
 # nothing when this attempt was not a retry. The run card passes its own suffix (", this attempt on run N").
 card_fallback() {
-  [ -n "${ORCHESTRA_FALLBACK_FROM:-}" ] || return 0
-  printf 'fallback  from %s (exit %s)%s' "$ORCHESTRA_FALLBACK_FROM" "${ORCHESTRA_FALLBACK_EXIT:-?}" "${*}"
+  local note=""
+  [ -z "${ORCHESTRA_FALLBACK_FROM:-}" ] || note="fallback  from $ORCHESTRA_FALLBACK_FROM (exit ${ORCHESTRA_FALLBACK_EXIT:-?})"
+  [ -z "${ORCHESTRA_ESCALATE_FROM:-}" ] || note="${note:+$note; }escalated from $ORCHESTRA_ESCALATE_FROM (exit ${ORCHESTRA_ESCALATE_EXIT:-?})"
+  [ -n "$note" ] || return 0
+  printf '%s%s' "$note" "${*}"
 }
 
 # print_summary <task> <state> <run> <exit|-> [secs]: the card printed when a run ends (and by `summary`).
