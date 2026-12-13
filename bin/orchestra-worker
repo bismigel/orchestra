@@ -38,6 +38,8 @@
 #   orchestra-worker decide report [--json]   Jev against your calls
 #   orchestra-worker doctor                   check the setup: sandbox, harness, key, model, base, gate
 #   orchestra-worker guide [--list | <name> [--toc | --section <n|text> | --cat]]   guides, a piece at a time
+#   orchestra-worker trace [off|langfuse|langsmith|both]   show or set worker tracing in the user config;
+#                                    'trace' alone prints the current backend, endpoint and extension path
 #   orchestra-worker profile [name]   show or switch the model profile (model+key pair) in the user config;
 #                                    'profile list' prints every profile with its model and marks the default
 #
@@ -78,8 +80,9 @@ main() {
     doctor) cmd_doctor "$here" "$@" ;;
     guide|docs) cmd_guide "$here" "$@" ;;
     profile) cmd_profile "$here" "$@" ;;
+    trace) cmd_trace "$here" "$@" ;;
     -h|--help|help|"") sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; return 0 ;;
-    *) die "unknown command: $cmd (try: run, status, watch, edit, stop, review, scout, decide, prove, land, clean, history, doctor, guide, profile, board)" ;;
+    *) die "unknown command: $cmd (try: run, status, watch, edit, stop, review, scout, decide, prove, land, clean, history, doctor, guide, profile, trace, board)" ;;
   esac
 }
 
@@ -131,6 +134,8 @@ load_config() {
   ORCHESTRA_LANE_CMD=${ORCHESTRA_LANE_CMD:-}
   ORCHESTRA_LANE_MODELS=${ORCHESTRA_LANE_MODELS:-}               # <lane>=<provider/model>,... for --lane
   ORCHESTRA_TRACE_EXT=${ORCHESTRA_TRACE_EXT:-}                  # a pi extension path loaded with -e (telemetry)
+  ORCHESTRA_TRACE_BACKEND=${ORCHESTRA_TRACE_BACKEND:-off}        # off | langfuse | langsmith | both (see `trace`)
+  ORCHESTRA_TRACE_ENDPOINT=${ORCHESTRA_TRACE_ENDPOINT:-}         # the collector the worker posts OTLP to
   ORCHESTRA_LANE=${ORCHESTRA_LANE:-}                             # the lane this profile needs; set by the profile
   # Now that built-ins, both config files and the environment have had their say: a profile in play means the profile
   # decides, and an empty lane means a lane-free profile. With no profile, the environment beats the config, as it
@@ -1243,6 +1248,9 @@ build_sandbox() {
   fi
   _sb+=(--clearenv --setenv HOME "$home" --setenv USER worker --setenv LANG C.UTF-8 --setenv TERM dumb
         --setenv PATH "$(sandbox_path)")
+  if [ -n "${ORCHESTRA_TRACE_EXT:-}" ] && [ "${ORCHESTRA_TRACE_BACKEND:-off}" != off ] && [ -n "${ORCHESTRA_TRACE_ENDPOINT:-}" ]; then
+    _sb+=(--setenv ORCHESTRA_TRACE_ENDPOINT "$ORCHESTRA_TRACE_ENDPOINT")
+  fi
   [ ${#ca_args[@]} -gt 0 ] && _sb+=("${ca_args[@]}")
   [ -n "${EGRESS_SOCK:-}" ] && _sb+=(--setenv ORCHESTRA_EGRESS_PORT 3128)
   _sb+=(--chdir "$wt" /usr/bin/env bash -c "$INNER" "$ORCHESTRA_KEY_ENV" "${devenv:-}")
@@ -1643,6 +1651,58 @@ cmd_lessons() {
   python3 -I "$here/lib/review.py" --task "$task" --worktree "$wt" --base "$ORCHESTRA_BASE" \
     --spec "$(spec_file "$wt" "$task")" --generated "$ORCHESTRA_GENERATED" --checks "$(checks "$wt" "$task")" \
     --tree "$(work_tree "$wt")" --json | python3 -I "$here/lib/lessons.py" --task "$task"
+}
+
+# cmd_trace: show or set worker tracing. A backend is a name plus the collector port it posts to; the collector owns
+# the real destination, so the worker never holds a backend credential. Writes ORCHESTRA_TRACE_BACKEND and
+# ORCHESTRA_TRACE_ENDPOINT into the user config; ORCHESTRA_TRACE_EXT (the extension path) is left alone.
+cmd_trace() {
+  local here=$1; shift
+  local json=0
+  [ "${1:-}" = --json ] && { json=1; shift; }
+  local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=""
+  ORCHESTRA_NEEDS_MODEL=0 load_config "${repo:-/nonexistent-orchestra}"
+  local g="${XDG_CONFIG_HOME:-$HOME/.config}/orchestra/config.env"
+  local backend=${ORCHESTRA_TRACE_BACKEND:-off} endpoint=${ORCHESTRA_TRACE_ENDPOINT:-}
+  if [ $# -eq 0 ]; then
+    if [ "$json" = 1 ]; then
+      python3 -I -c 'import json,sys; print(json.dumps({"backend":sys.argv[1],"endpoint":sys.argv[2],"ext":sys.argv[3]}))' \
+        "$backend" "$endpoint" "${ORCHESTRA_TRACE_EXT:-}"
+    else
+      printf 'trace: %s' "$backend"
+      [ "$backend" = off ] || printf ' -> %s' "${endpoint:-<endpoint unset>}"
+      printf '\n'
+      if [ "$backend" != off ] && [ -z "${ORCHESTRA_TRACE_EXT:-}" ]; then
+        printf 'note: ORCHESTRA_TRACE_EXT is empty; no extension will load\n'
+      fi
+    fi
+    return 0
+  fi
+  local name=$1 ep
+  case "$name" in
+    off) ep="" ;;
+    estate|both) ep="http://127.0.0.1:4318" ;;      # host forwarder -> estate collector (VictoriaTraces + Langfuse)
+    langsmith) ep="http://127.0.0.1:4319" ;;        # direct, for a side-by-side comparison
+    langfuse) ep="http://127.0.0.1:4320" ;;         # direct, when there is no estate collector
+    *) die "unknown trace backend '$name' (off | estate | langsmith | langfuse)" ;;
+  esac
+  [ -f "$g" ] || die "no user config at $g (copy config/config.example.env to start one)"
+  python3 -I - "$g" "$name" "$ep" <<'PYTRACE'
+import os, re, sys, tempfile
+path, backend, endpoint = sys.argv[1:]
+text = open(path).read()
+def setkey(s, key, value):
+    line = f"{key}={value}"
+    if re.search(rf"^{re.escape(key)}=.*$", s, re.M):
+        return re.sub(rf"^{re.escape(key)}=.*$", line, s, count=1, flags=re.M)
+    return s.rstrip("\n") + "\n" + line + "\n"
+text = setkey(text, "ORCHESTRA_TRACE_BACKEND", backend)
+text = setkey(text, "ORCHESTRA_TRACE_ENDPOINT", endpoint)
+mode = os.stat(path).st_mode & 0o777
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".config.env.")
+os.write(fd, text.encode()); os.close(fd); os.chmod(tmp, mode); os.replace(tmp, path)
+print("trace: %s%s" % (backend, (" -> " + endpoint) if endpoint else ""))
+PYTRACE
 }
 
 # cmd_profile: show the active model profile (ORCHESTRA_MODEL_PROFILE), or switch the default in the user config.

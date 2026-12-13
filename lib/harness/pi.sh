@@ -13,7 +13,9 @@ harness_argv() {
   # An explicitly loaded extension survives --no-extensions (the same route the path guard uses). Tracing is the one
   # that matters here: the extension is the worker's own telemetry, never the operator's.
   local -a trace=()
-  [ -z "${ORCHESTRA_TRACE_EXT:-}" ] || trace=(-e "$ORCHESTRA_TRACE_EXT")
+  if [ -n "${ORCHESTRA_TRACE_EXT:-}" ] && [ "${ORCHESTRA_TRACE_BACKEND:-off}" != off ]; then
+    trace=(-e "$ORCHESTRA_TRACE_EXT")
+  fi
   _argv=("$pi_bin" -p --mode json
     --model "$ORCHESTRA_MODEL" --models "$ORCHESTRA_MODEL" --thinking "$ORCHESTRA_THINKING"
     --session-id "$task" --session-dir "$state/sessions" --name "orchestra worker $task"

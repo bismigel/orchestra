@@ -3,6 +3,6 @@
     "serviceName": "orchestra-worker",
     "includePayloads": false,
     "langfuse": { "enabled": false },
-    "otel": { "enabled": true, "endpoint": "http://127.0.0.1:4318" }
+    "otel": { "enabled": true, "endpoint": "${ORCHESTRA_TRACE_ENDPOINT}" }
   }
 }

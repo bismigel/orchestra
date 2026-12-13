@@ -1,0 +1,30 @@
+# Both backends from one LOCAL stream, for a side-by-side comparison when there is no estate collector. The worker
+# posts to 127.0.0.1:4330; select it by setting ORCHESTRA_TRACE_ENDPOINT directly. With the estate collector, use
+# `trace estate` instead — the estate does the fan-out, and this file is unnecessary.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4330
+
+processors:
+  batch: {}
+
+exporters:
+  otlphttp/langfuse:
+    endpoint: ${env:LANGFUSE_HOST}/api/public/otel
+    headers:
+      Authorization: "${env:LANGFUSE_AUTH_HEADER}"
+      langfuse-project-id: "${env:LANGFUSE_PROJECT_ID}"
+      x-langfuse-ingestion-version: "4"
+  otlphttp/langsmith:
+    endpoint: https://api.smith.langchain.com/otel
+    headers:
+      x-api-key: "${env:LANGSMITH_API_KEY}"
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlphttp/langfuse, otlphttp/langsmith]

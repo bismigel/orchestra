@@ -247,6 +247,7 @@ carefully — `orchestra-plan` front-loads the decisions, and specs that leave n
 | `orchestra-worker doctor [--probe]` | check the setup, optionally making one real turn per model |
 | `orchestra-worker guide --list` / `orchestra-worker guide <name> --toc` | read a guide a piece at a time |
 | `orchestra-worker profile [list \| <name>]` | show the active model profile, list every profile, or switch the default |
+| `orchestra-worker trace [off\|langfuse\|langsmith\|both]` | show or set worker tracing (the pi `/traces` picker does the same) |
 | `orchestra-task lint` | the mechanical half of the definition of ready |
 
 Exit codes: `0` ok · `2` refused or misconfigured · `3` a disallowed model answered · `4` no valid report ·
