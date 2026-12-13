@@ -109,7 +109,11 @@ pool was measured (2026-12-13): least-busy spreads only under load · six sequen
 concurrent split 3/3 · with the A4500 lane cut, 4/4 still returned 200 from the XTX · 80 routing cases, 0.00%
 misroute, p95 7.1 ms. The pool's two members are different readers today (qwen4 on the XTX, gemma on the A4500), and
 a pooled run records `local-auto`, not the member — the card cannot say which reader wrote a diff. A homogeneous pool
-is the structural fix, not a client one. The advertised
+is the structural fix, not a client one: on the A4500 that means **UD-IQ3_XXS** (a 28.7 GB download), not the Q3_K_XL
+already on disk. Q3_K_XL's 19.4 GB of weights leave ~0.7 GB on the 20.47 GB card, and KV at 126,976 needs ~1.3 GB;
+Q3_K_XL at 64k with q4_0 KV would fit, but the A4500 would then serve half the XTX's context and undo the matching.
+Least-busy cannot be asked for a member either: a caller gets whichever host is free, so with mixed members that is an
+availability choice with a quality consequence, not a routing detail. The advertised
 context is a promise the gateway has to keep: both host aliases serve **126,976 per request** (measured 2026-12-13),
 so a lane below that turns a long prompt into a loud refusal mid-run. Output comes out of the same window — declaring
 16k max output leaves about 110k for input. A new alias is
