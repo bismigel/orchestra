@@ -29,7 +29,7 @@ case_dir() {
 }
 
 # Default install: exactly the three non-ops skills, no ops skills, and the explanatory line.
-D=$(case_dir default); run_install "$D/home" "$D/xdg"
+D=$(case_dir default); mkdir -p "$D/home/.pi/agent/bin"; ln -s "$ROOT/bin/orchestra-worker" "$D/home/.pi/agent/bin/orchestra-worker"; run_install "$D/home" "$D/xdg"
 S="$D/home/.claude/skills"
 if [ "$RC" = 0 ]; then ok "default install succeeds"; else bad "default install failed (rc $RC): $OUT"; fi
 got=$(find "$S" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort | tr '\n' ' ')
@@ -55,6 +55,13 @@ if [ -f "$SHARE/current/.source" ] && grep -q '^commit=' "$SHARE/current/.source
 else
   bad "the installed copy has no .source"
 fi
+case "$(readlink -f "$D/home/.pi/agent/bin/orchestra-worker" 2>/dev/null)" in
+  "$SHARE"/current/bin/orchestra-worker|"$SHARE"/versions/*/bin/orchestra-worker) ok "~/.pi/agent/bin is repointed at the copy" ;;
+  *) bad "~/.pi/agent/bin points at: $(readlink -f "$D/home/.pi/agent/bin/orchestra-worker" 2>/dev/null)" ;;
+esac
+grep -qF 'pi bin: repointed: orchestra-worker' <<<"$OUT" && ok "install says it repointed the pi bin link" \
+  || bad "install did not report the pi bin repoint"
+
 
 # --ops: adds ops-change and ops-incident on top of the defaults.
 D=$(case_dir with-ops); run_install "$D/home" "$D/xdg" --ops
@@ -119,7 +126,7 @@ else
 fi
 
 # --uninstall removes links into this checkout and keeps the config.
-D=$(case_dir uninstall); run_install "$D/home" "$D/xdg" --ops
+D=$(case_dir uninstall); mkdir -p "$D/home/.pi/agent/bin"; ln -s "$ROOT/bin/orchestra-worker" "$D/home/.pi/agent/bin/orchestra-worker"; run_install "$D/home" "$D/xdg" --ops
 S="$D/home/.claude/skills"
 CFG="$D/xdg/orchestra/config.env"
 mkdir -p "$D/outside"; echo keep > "$D/outside/SKILL.md"; ln -s "$D/outside" "$S/other-skill"
@@ -136,6 +143,7 @@ if [ "$left" = 0 ]; then ok "--uninstall removes links into this checkout"; else
 if [ -L "$S/other-skill" ]; then ok "--uninstall keeps a link pointing elsewhere"; else bad "--uninstall removed a link pointing elsewhere"; fi
 if [ ! -e "$D/home/.local/bin/orchestra-worker" ]; then ok "--uninstall removes the CLI link"; else bad "--uninstall kept the CLI link"; fi
 if [ ! -e "$D/home/.local/share/orchestra" ]; then ok "--uninstall removes the installed copy"; else bad "--uninstall kept the installed copy"; fi
+if [ ! -e "$D/home/.pi/agent/bin/orchestra-worker" ]; then ok "--uninstall removes the pi bin link"; else bad "--uninstall kept the pi bin link"; fi
 
 # Command links: all three when pi and agy config dirs exist, and re-running is idempotent.
 D=$(case_dir commands); mkdir -p "$D/home/.pi/agent" "$D/home/.gemini"

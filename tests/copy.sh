@@ -16,7 +16,8 @@ git -C "$SRC" add -A
 git -C "$SRC" -c user.name=t -c user.email=t commit -q -m "source"
 sha=$(git -C "$SRC" rev-parse --short HEAD)
 
-CP="$TMP/share/versions/v1"; mkdir -p "$CP"
+HOME="$TMP/home"; export HOME
+CP="$HOME/.local/share/orchestra/versions/v1"; mkdir -p "$CP"
 cp -a "$SRC/bin" "$SRC/lib" "$SRC/prompts" "$CP/"
 printf 'repo=%s\ncommit=%s\ndirty=0\n' "$SRC" "$sha" > "$CP/.source"
 
@@ -29,6 +30,17 @@ printf '\n# a later change\n' >> "$SRC/bin/orchestra-worker"
 out=$("$CP/bin/orchestra-worker" source 2>&1); rc=$?
 [ "$rc" = 1 ] && grep -q "copy: STALE (installed $sha, checkout $sha+dirty)" <<<"$out" \
   && ok "a changed checkout makes the copy STALE" || bad "stale copy rc $rc: $out"
+
+# A PATH entry that shadows the copy must fail doctor, naming the shadowing path.
+mkdir -p "$TMP/task" "$TMP/shadow" "$TMP/cfg"; git -C "$TMP/task" init -q -b main
+git -C "$TMP/task" -c user.name=t -c user.email=t commit -q --allow-empty -m init
+ln -s "$SRC/bin/orchestra-worker" "$TMP/shadow/orchestra-worker"
+out=$(cd "$TMP/task" && PATH="$TMP/shadow:$PATH" XDG_CONFIG_HOME="$TMP/cfg" "$CP/bin/orchestra-worker" doctor 2>&1); rc=$?
+[ "$rc" != 0 ] && grep -q "worker on PATH is shadowed: $TMP/shadow/orchestra-worker" <<<"$out" \
+  && ok "doctor fails when a PATH entry shadows the copy" || bad "shadow doctor rc $rc: $out"
+out=$(cd "$TMP/task" && PATH="$CP/bin:$PATH" XDG_CONFIG_HOME="$TMP/cfg" "$CP/bin/orchestra-worker" doctor 2>&1)
+grep -q "worker on PATH: $CP/bin/orchestra-worker" <<<"$out" && ! grep -q "shadowed" <<<"$out" \
+  && ok "doctor accepts the copy on PATH" || bad "copy PATH doctor: $out"
 
 out=$("$ROOT/bin/orchestra-worker" source 2>&1); rc=$?
 [ "$rc" = 0 ] && grep -q '^mode: checkout$' <<<"$out" && grep -q '^source: ' <<<"$out" \
