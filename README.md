@@ -252,6 +252,7 @@ carefully — `orchestra-plan` front-loads the decisions, and specs that leave n
 | `orchestra-worker board sync` / `orchestra-worker board context <id>` | mirror task files to forge issues / render a task's context |
 | `orchestra-worker clean` / `orchestra-worker history` | archive and remove landed worktrees / every task's runs, tokens and cost |
 | `orchestra-worker doctor [--probe]` | check the setup, optionally making one real turn per model |
+| `orchestra-worker source` | the commit this worker is, and whether the installed copy is up to date |
 | `orchestra-worker guide --list` / `orchestra-worker guide <name> --toc` | read a guide a piece at a time |
 | `orchestra-worker profile [list \| <name>]` | show the active model profile, list every profile, or switch the default |
 | `orchestra-worker trace [off\|langfuse\|langsmith\|both]` | show or set worker tracing (the pi `/traces` picker does the same) |

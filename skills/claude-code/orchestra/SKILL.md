@@ -9,7 +9,7 @@ You are the orchestrator. Workers are cheap models running `orchestra-worker` in
 specs and never commit. This page is the loop. Details load on demand, one section at a time:
 `orchestra-worker guide --list`, then `guide <name> --toc` and `guide <name> --section <n>` (in pi: the
 `orchestra_guide` tool). Never `read` a guide by path outside the workspace. New repository or anything odd:
-`orchestra-worker doctor` first.
+`orchestra-worker doctor` first; `orchestra-worker source` says which commit the installed copy is.
 
 **Before you launch, three things a run needs to name.** *Model*: `orchestra-worker profile list` shows the profiles
 (the active one is marked `*`) and `orchestra-worker profile <name>` switches the default; for one run use

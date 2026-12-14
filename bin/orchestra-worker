@@ -36,7 +36,8 @@
 #                                             Jev's advisory second opinion (ORCHESTRA_JEV=shadow|advise): flags, never approves
 #   orchestra-worker decide mark <task-id> <kind> <value>   record your own call, to compare with Jev's
 #   orchestra-worker decide report [--json]   Jev against your calls
-#   orchestra-worker doctor                   check the setup: sandbox, harness, key, model, base, gate
+#   orchestra-worker source                   the commit this worker is, and whether the installed copy is up to date
+#   orchestra-worker doctor                   check the setup: sandbox, harness, key, model, base, gate, copy
 #   orchestra-worker guide [--list | <name> [--toc | --section <n|text> | --cat]]   guides, a piece at a time
 #   orchestra-worker judgemodel [claude|gemini|<profile>]   show or set the independent judge (default frontier)
 #   orchestra-worker trace [off|langfuse|langsmith|both]   show or set worker tracing in the user config;
@@ -54,11 +55,15 @@
 # anything else: the harness's own exit code.
 set -euo pipefail
 
+# A stable installed copy may run this file from ~/.local/share/orchestra/versions/...; `orchestra-worker source` names
+# the commit it is, and `doctor` fails when the copy and the checkout disagree. Re-run ./install.sh to update it.
+# Update it with ./install.sh from the checkout; a running worker keeps the version it started on.
 # Everything lives in main(), called on the last line: bash then parses the whole file before running it, so
 # editing this script while a worker runs cannot corrupt that run (bash otherwise reads scripts lazily).
 main() {
   local here; here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
   ORCHESTRA_HERE=$here
+  ORCHESTRA_SOURCE_COMMIT=$(source_info "$here")
   local cmd=${1:-}; shift || true
   case "$cmd" in
     run) run_or_scout run "$here" "$@" ;;
@@ -80,12 +85,13 @@ main() {
     lessons) cmd_lessons "$here" "$@" ;;
     decide) cmd_decide "$here" "$@" ;;
     doctor) cmd_doctor "$here" "$@" ;;
+    source) cmd_source "$here" ;;
     guide|docs) cmd_guide "$here" "$@" ;;
     profile) cmd_profile "$here" "$@" ;;
     trace) cmd_trace "$here" "$@" ;;
     judgemodel) cmd_judgemodel "$here" "$@" ;;
     -h|--help|help|"") sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; return 0 ;;
-    *) die "unknown command: $cmd (try: run, status, watch, edit, stop, review, judge, judgemodel, scout, decide, prove, land, clean, history, doctor, guide, profile, trace, board)" ;;
+    *) die "unknown command: $cmd (try: run, status, watch, edit, stop, review, judge, judgemodel, scout, decide, prove, land, clean, history, doctor, source, guide, profile, trace, board)" ;;
   esac
 }
 
@@ -414,7 +420,7 @@ print(t)' "$tpl")
     [ -n "$key" ] || die "no API key: set ORCHESTRA_KEY_CMD or export $ORCHESTRA_KEY_ENV"
   fi
 
-  log "task $task run $n: harness $ORCHESTRA_HARNESS, model $ORCHESTRA_MODEL, profile $ORCHESTRA_PROFILE, thinking $ORCHESTRA_THINKING${ORCHESTRA_THINKING_FROM:+ (thinking retry: was $ORCHESTRA_THINKING_FROM)}, timeout $ORCHESTRA_TIMEOUT${ORCHESTRA_MAX_COST:+, max cost \$$ORCHESTRA_MAX_COST}${ORCHESTRA_MAX_CALLS:+, max calls $ORCHESTRA_MAX_CALLS}${ORCHESTRA_FALLBACK_FROM:+ (fallback from $ORCHESTRA_FALLBACK_FROM after exit ${ORCHESTRA_FALLBACK_EXIT:-?})}${ORCHESTRA_ESCALATE_FROM:+ (escalated from $ORCHESTRA_ESCALATE_FROM after exit ${ORCHESTRA_ESCALATE_EXIT:-?})}"
+  log "task $task run $n: harness $ORCHESTRA_HARNESS, model $ORCHESTRA_MODEL, profile $ORCHESTRA_PROFILE, thinking $ORCHESTRA_THINKING${ORCHESTRA_THINKING_FROM:+ (thinking retry: was $ORCHESTRA_THINKING_FROM)}, source ${ORCHESTRA_SOURCE_COMMIT:-?}, timeout $ORCHESTRA_TIMEOUT${ORCHESTRA_MAX_COST:+, max cost \$$ORCHESTRA_MAX_COST}${ORCHESTRA_MAX_CALLS:+, max calls $ORCHESTRA_MAX_CALLS}${ORCHESTRA_FALLBACK_FROM:+ (fallback from $ORCHESTRA_FALLBACK_FROM after exit ${ORCHESTRA_FALLBACK_EXIT:-?})}${ORCHESTRA_ESCALATE_FROM:+ (escalated from $ORCHESTRA_ESCALATE_FROM after exit ${ORCHESTRA_ESCALATE_EXIT:-?})}"
   local progress; progress=$(progress_script "$harness_file")
   check_budget_setup "$progress"
   check_calls_setup "$progress"
@@ -501,6 +507,7 @@ d = {"exit": int(sys.argv[2]), "secs": int(sys.argv[3]), "finished_at": time.str
 if sys.argv[4]:
     d["fallback_from"] = {"profile": sys.argv[4], "exit": int(sys.argv[5] or 0)}
 d["tree"] = sys.argv[8] or None
+d["source"] = sys.argv[9]
 if sys.argv[6]:
     try: s = json.loads(sys.argv[7])
     except ValueError: s = {}
@@ -511,7 +518,7 @@ if int(sys.argv[2]) == 6:
     d["proofs_failed"] = True
 json.dump(d, open(sys.argv[1], "w"))' \
     "$out.result.json" "$rc" "$secs" "${ORCHESTRA_FALLBACK_FROM:-}" "${ORCHESTRA_FALLBACK_EXIT:-}" "$missing" "$snap" \
-    "$(work_tree "$wt")"
+    "$(work_tree "$wt")" "${ORCHESTRA_SOURCE_COMMIT:-?}"
   # GVS5H stops the loop when the manager reissues the same task: no progress is a fact, not a judgment. The tree is
   # the fact here - a feedback round that changed nothing cannot have fixed anything, whatever its report claims.
   if [ "$n" -gt 1 ]; then
@@ -1512,6 +1519,8 @@ print(f"── {task} · run {n} exit {rc}{' (' + meaning + ')' if meaning else 
       f" · {model} · {run.get('responses', 0)} responses · ${run.get('cost', 0):.4f} (task total: ${total:.4f})")
 if thfrom:
     print(f"   retry     thinking off (was {thfrom}): the first attempt was rejected by the provider")
+res_meta = load(f"{state}/runs/run-{n}.result.json")
+print(f"   source    {res_meta.get('source', '?')}")
 if rep:
     blocking = rep.get("open_questions") or []
     assumed = rep.get("assumptions") or []
@@ -2077,6 +2086,64 @@ print("\t".join([" ".join(sorted(set(ok))), " ".join(sorted(seen)), why.replace(
 
 # cmd_doctor: check everything a run depends on, before a run finds out. Never prints the API key: only its length
 # and a short fingerprint. Exit 1 when anything FAILs; warnings do not fail.
+# source_info <root>: the commit the running worker is: a stable copy's .source, or the checkout's HEAD (+dirty when
+# the runtime files differ from HEAD).
+source_info() {
+  local root=$1 f="$1/.source" commit dirty=0
+  if [ -f "$f" ]; then
+    commit=$(sed -n 's/^commit=//p' "$f" | head -1)
+    dirty=$(sed -n 's/^dirty=//p' "$f" | head -1)
+    printf '%s%s' "${commit:-unknown}" "$([ "$dirty" = 1 ] && printf '+dirty')"
+    return 0
+  fi
+  commit=$(git -C "$root" rev-parse --short HEAD 2>/dev/null) || commit=""
+  if [ -n "$commit" ]; then
+    git -C "$root" status --porcelain -- bin lib prompts docs schemas config 2>/dev/null | grep -q . && dirty=1
+    printf '%s%s' "$commit" "$([ "$dirty" = 1 ] && printf '+dirty')"
+  else
+    printf 'unknown'
+  fi
+}
+
+# copy_state <root>: <state><TAB><installed><TAB><checkout>. state is repo (running from a checkout), ok (the copy
+# matches the checkout), stale (it differs), or unavailable (the checkout is gone).
+copy_state() {
+  local root=$1 f="$1/.source" src="" installed source
+  installed=$(source_info "$root")
+  if [ ! -f "$f" ]; then
+    printf 'repo\t%s\t%s\n' "$installed" "$installed"
+    return 0
+  fi
+  src=$(sed -n 's/^repo=//p' "$f" | head -1)
+  if [ -z "$src" ] || [ ! -d "$src" ]; then
+    printf 'unavailable\t%s\t%s\n' "$installed" "${src:-<unknown>}"
+    return 0
+  fi
+  source=$(source_info "$src")
+  if cmp -s "$root/bin/orchestra-worker" "$src/bin/orchestra-worker" 2>/dev/null \
+     && diff -rq --exclude='__pycache__' "$root/lib" "$src/lib" >/dev/null 2>&1 \
+     && diff -rq --exclude='__pycache__' "$root/prompts" "$src/prompts" >/dev/null 2>&1; then
+    printf 'ok\t%s\t%s\n' "$installed" "$source"
+  else
+    printf 'stale\t%s\t%s\n' "$installed" "$source"
+  fi
+}
+
+# cmd_source: the commit this worker is, and whether it matches the checkout it was installed from.
+cmd_source() {
+  local here=$1
+  local state installed source
+  IFS=$'\t' read -r state installed source < <(copy_state "$here")
+  printf 'source: %s\n' "$installed"
+  case "$state" in
+    repo) printf 'mode: checkout\n' ;;
+    ok) printf 'copy: up to date (checkout %s)\n' "$source" ;;
+    stale) printf 'copy: STALE (installed %s, checkout %s); run ./install.sh\n' "$installed" "$source"; return 1 ;;
+    unavailable) printf 'copy: cannot verify (checkout %s)\n' "$source" ;;
+  esac
+  return 0
+}
+
 cmd_doctor() {
   local here=$1; shift
   local probe=0
@@ -2092,6 +2159,14 @@ cmd_doctor() {
   for f in "$g" "$repo/.orchestra/config.env"; do
     if [ -f "$f" ]; then ok_ "config: $f"; else echo "info  config: $f (not present)"; fi
   done
+  local cstate cinc csrc
+  IFS=$'\t' read -r cstate cinc csrc < <(copy_state "$ORCHESTRA_HERE")
+  case "$cstate" in
+    repo) ok_ "worker source: $cinc (checkout)" ;;
+    ok) ok_ "worker copy: $cinc (checkout $csrc)" ;;
+    stale) fail_ "worker copy is STALE: installed $cinc, checkout $csrc - run ./install.sh" ;;
+    unavailable) warn_ "worker copy: cannot verify against $csrc (installed $cinc)" ;;
+  esac
   # Model
   if [ -z "$ORCHESTRA_MODEL" ]; then fail_ "ORCHESTRA_MODEL is not set"
   elif model_allowed "$ORCHESTRA_MODEL"; then ok_ "model $ORCHESTRA_MODEL (allowed: $ORCHESTRA_ALLOWED_MODELS)"

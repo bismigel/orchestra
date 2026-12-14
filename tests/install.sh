@@ -43,6 +43,18 @@ if grep -qF 'ops skills not installed (./install.sh --ops adds ops-change and op
 else
   bad "default install lacks the ops-skills line"
 fi
+# The CLI is a stable copy, not a link into the checkout: a run must not execute a file another agent can edit.
+SHARE="$D/home/.local/share/orchestra"
+WLINK="$D/home/.local/bin/orchestra-worker"
+case "$(readlink -f "$WLINK" 2>/dev/null)" in
+  "$SHARE"/versions/*/bin/orchestra-worker) ok "the CLI points at the installed copy, not the checkout" ;;
+  *) bad "the CLI link is: $(readlink -f "$WLINK" 2>/dev/null)" ;;
+esac
+if [ -f "$SHARE/current/.source" ] && grep -q '^commit=' "$SHARE/current/.source"; then
+  ok "the installed copy records its source commit"
+else
+  bad "the installed copy has no .source"
+fi
 
 # --ops: adds ops-change and ops-incident on top of the defaults.
 D=$(case_dir with-ops); run_install "$D/home" "$D/xdg" --ops
@@ -123,6 +135,7 @@ done
 if [ "$left" = 0 ]; then ok "--uninstall removes links into this checkout"; else bad "--uninstall left links into this checkout"; fi
 if [ -L "$S/other-skill" ]; then ok "--uninstall keeps a link pointing elsewhere"; else bad "--uninstall removed a link pointing elsewhere"; fi
 if [ ! -e "$D/home/.local/bin/orchestra-worker" ]; then ok "--uninstall removes the CLI link"; else bad "--uninstall kept the CLI link"; fi
+if [ ! -e "$D/home/.local/share/orchestra" ]; then ok "--uninstall removes the installed copy"; else bad "--uninstall kept the installed copy"; fi
 
 # Command links: all three when pi and agy config dirs exist, and re-running is idempotent.
 D=$(case_dir commands); mkdir -p "$D/home/.pi/agent" "$D/home/.gemini"
