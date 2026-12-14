@@ -70,15 +70,17 @@ pointing the worker at the LAN collector.
    ```sh
    LANGFUSE_HOST=http://langfuse.lan \
    LANGFUSE_PROJECT_ID=<project id> \
-   LANGFUSE_AUTH_HEADER="Bearer $SK" \
+   LANGFUSE_AUTH_HEADER="Basic $(printf '%s' "$PK:$SK" | base64 -w0)" \
    nix run nixpkgs#opentelemetry-collector-contrib -- --config examples/tracing/collector.yaml
    ```
 
    `LANGFUSE_HOST` has no trailing slash. The exporter appends `/v1/traces` to `/api/public/otel`.
-   `LANGFUSE_AUTH_HEADER` carries the **whole** Authorization value. The estate's build is verified as
-   `Bearer <secret-key>`; the env indirection is only so a different build is one line, not a YAML edit. The estate
-   keeps the keys in the BWS item `langfuse-otel` (`public-key`, `secret-key`, `project-id`); read them at start, do
-   not copy them into a file.
+   `LANGFUSE_AUTH_HEADER` carries the **whole** Authorization value. On the estate's Langfuse 3.174.0 the working
+   scheme is **Basic** `base64(<public-key>:<secret-key>)`; **Bearer returns 401** (measured three ways; an earlier
+   note saying Bearer was wrong for this build). The env indirection is only so a different build is one line, not a
+   YAML edit. The estate keeps the keys in the BWS item `langfuse-otel` (`public-key`, `secret-key`, `project-id`);
+   read them at start, do not copy them into a file. Through the estate collector none of this reaches the worker:
+   the collector holds the header.
 
 3. Point the worker at the extension in `~/.config/orchestra/config.env`:
 
@@ -108,7 +110,8 @@ pointing the worker at the LAN collector.
   `session.id`/`gen_ai.conversation.id` to `langfuse.session.id` on every span rather than changing the worker.
 
 If the estate's collector already fans out to VictoriaTraces and Langfuse, point `ORCHESTRA_TRACE_ENDPOINT` at that
-collector instead of running one of these; the worker only needs one OTLP base URL.
+collector instead of running one of these; the worker only needs one OTLP base URL. The estate collector chooses by
+`service.name`: `orchestra-worker` goes to both stores, everything else stays in VictoriaTraces.
 
 ## Notes
 
