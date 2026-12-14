@@ -2179,8 +2179,8 @@ cmd_doctor() {
     case "$wresolved" in
       "$wshare"/*) ok_ "worker on PATH: $wcmd -> ${wresolved/#"$HOME"/\~}" ;;
       *)
-        if [ "$wresolved" = "$ORCHESTRA_HERE/bin/orchestra-worker" ] && [ ! -f "$ORCHESTRA_HERE/.source" ]; then
-          ok_ "worker on PATH: $wcmd (checkout; doctor is running from a checkout)"
+        if [ ! -d "$HOME/.local/share/orchestra/current" ]; then
+          ok_ "worker on PATH: $wcmd (checkout; no installed copy to shadow)"
         else
           fail_ "worker on PATH is shadowed: $wcmd -> ${wresolved:-?} is not under $wshare - fix PATH or run ./install.sh"
         fi ;;
