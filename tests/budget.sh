@@ -82,5 +82,17 @@ grep -q "OVER BUDGET: stopped at ORCHESTRA_MAX_COST" "$TMP/out" && ok "the cost 
 ( cd "$TMP/repo" && LOOP_CALLS=1 ORCHESTRA_PROGRESS=0 ORCHESTRA_MAX_CALLS=2 ORCHESTRA_MAX_COST=5 "$W" run C5 --spec spec.md ) > "$TMP/out" 2>&1; rc=$?
 [ "$rc" = 5 ] && grep -q "over call limit" "$TMP/out" && ok "the call cap enforces and speaks with progress off" || bad "quiet call cap: rc $rc"
 
+# 6. ORCHESTRA_LOOP_TURNS: stop a worker stuck reading the same file turn after turn with no edit.
+( cd "$TMP/repo" && ORCHESTRA_LOOP_TURNS=abc "$W" run L1 --spec spec.md ) > "$TMP/out" 2>&1; rc=$?
+[ "$rc" = 2 ] && grep -q "ORCHESTRA_LOOP_TURNS must be a whole number" "$TMP/out" \
+  && ok "a malformed loop guard is refused" || bad "malformed loop guard: rc $rc"
+t0=$SECONDS
+( cd "$TMP/repo" && LOOP_READ=1 ORCHESTRA_LOOP_TURNS=3 ORCHESTRA_MAX_COST=5 "$W" run L2 --spec spec.md ) > "$TMP/out" 2>&1; rc=$?
+[ "$rc" = 5 ] && ok "a read-only loop exits 5" || { bad "loop guard: rc $rc"; sed 's/^/     /' "$TMP/out" | tail -5; }
+[ $((SECONDS - t0)) -lt 20 ] && ok "loop guard stopped before the timeout" || bad "loop guard took $((SECONDS - t0))s"
+grep -q "looping: 3 turns with no edit (1 file(s))" "$TMP/out" && ok "progress names the loop" || bad "no looping line: $(tail -3 "$TMP/out")"
+grep -q "LOOPING: stopped reading the same file(s)" "$TMP/out" && ok "the card explains the loop stop" || bad "card lacks LOOPING"
+sleep 0.5; alive "$(cat "$WT/L2/.orchestra/loop.pid" 2>/dev/null)" && bad "the worker survived the loop guard" || ok "the loop guard kills the worker for real"
+
 echo "budget: $pass passed, $fail failed"
 [ "$fail" = 0 ]

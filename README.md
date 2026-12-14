@@ -52,6 +52,7 @@ ORCHESTRA_KEY_ENV=DEEPSEEK_API_KEY
 ORCHESTRA_KEY_CMD='pass show api/deepseek-workers'   # any command that prints the key
 ORCHESTRA_MAX_COST=0.50                              # stop a run that spends more (exit 5)
 ORCHESTRA_MAX_CALLS=60                               # stop a looping worker on a FREE lane, where cost is always 0
+ORCHESTRA_LOOP_TURNS=20                              # stop a worker stuck reading the same file(s) with no edit
 ```
 More providers, local models, dev shells, cache mounts and the network allowlist:
 [config/config.example.env](config/config.example.env). Try it on the bundled example — well under one cent:
@@ -214,7 +215,7 @@ specs and reviews were the larger share, so orchestra is built to keep that atte
 | reading a run's output | read only the end card (`sed -n '/^── /,$p'`), or go straight to `review` |
 | reading a whole diff | `review` first: blocking questions, outside-paths, proofs, ranked stat |
 | round two | `--feedback` continues the same session, and providers cache it: a second round cost *less* than the first |
-| a looping worker | `ORCHESTRA_MAX_CALLS` and `ORCHESTRA_MAX_COST` (exit 5) and `ORCHESTRA_TIMEOUT` bound it; the fallback retries once. On a free local lane cost is always 0, so the call limit is the cap that fires |
+| a looping worker | `ORCHESTRA_MAX_CALLS`, `ORCHESTRA_LOOP_TURNS` and `ORCHESTRA_MAX_COST` (exit 5) and `ORCHESTRA_TIMEOUT` bound it; the fallback retries once. On a free local lane cost is always 0, so the call limit and the read-only loop guard are the caps that fire |
 | the same spec gap twice | `lessons` turns review findings into rules the next spec is refined against |
 | a task too big for one run | keep to about 8 files or 400 lines; the scout's size line says when to split |
 

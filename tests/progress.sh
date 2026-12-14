@@ -300,6 +300,50 @@ if [ "$(stat -c %s "$TMP/capped.jsonl")" -le 110000 ] && grep -q '"log_truncated
   ok "pi_log stops at --max-mb and says it truncated"
 else bad "pi_log cap: $(stat -c %s "$TMP/capped.jsonl") bytes, marker $(grep -c log_truncated "$TMP/capped.jsonl")"; fi
 
+# 17. Loop guard: N consecutive turns that only read the same file(s) trip the flag; an edit resets the streak.
+lflag="$TMP/loop.flag"; rm -f "$lflag"
+logl="$TMP/loop.jsonl"; : > "$logl"
+python3 -I "$PROG" follow "$logl" --task L1 --start "$(date +%s)" --poll 0.05 --loop-turns 3 --flag "$lflag" >"$TMP/loop.out" 2>&1 &
+lpid=$!
+sleep 0.3
+python3 -I - "$logl" <<'PY'
+import json, sys
+with open(sys.argv[1], "a") as f:
+    f.write(json.dumps({"type": "session", "cwd": "/w"}) + "\n")
+    for i in range(4):
+        f.write(json.dumps({"type": "tool_execution_start", "toolName": "bash",
+                            "args": {"command": f"grep -n x internal/web/app.js | sed -n '{i}p'"}}) + "\n")
+        f.write(json.dumps({"type": "turn_end"}) + "\n")
+PY
+sleep 1
+kill -TERM "$lpid" 2>/dev/null; wait "$lpid" 2>/dev/null || true
+if grep -q 'looping: 3 turns with no edit (1 file(s))' "$TMP/loop.out" && grep -qx 'loop 3 1' "$lflag"; then
+  ok "follow stops a read-only streak on the same file and writes the loop flag"
+else bad "loop guard: $(cat "$TMP/loop.out")"; fi
+
+eflag="$TMP/noloop.flag"; rm -f "$eflag"
+loge="$TMP/noloop.jsonl"; : > "$loge"
+python3 -I "$PROG" follow "$loge" --task L2 --start "$(date +%s)" --poll 0.05 --loop-turns 3 --flag "$eflag" >"$TMP/noloop.out" 2>&1 &
+epid=$!
+sleep 0.3
+python3 -I - "$loge" <<'PY'
+import json, sys
+with open(sys.argv[1], "a") as f:
+    f.write(json.dumps({"type": "session", "cwd": "/w"}) + "\n")
+    def read_turn():
+        f.write(json.dumps({"type": "tool_execution_start", "toolName": "read", "args": {"path": "a.go"}}) + "\n")
+        f.write(json.dumps({"type": "turn_end"}) + "\n")
+    for _ in range(2): read_turn()
+    f.write(json.dumps({"type": "tool_execution_start", "toolName": "edit", "args": {"path": "a.go"}}) + "\n")
+    f.write(json.dumps({"type": "turn_end"}) + "\n")
+    for _ in range(2): read_turn()
+PY
+sleep 1
+kill -TERM "$epid" 2>/dev/null; wait "$epid" 2>/dev/null || true
+if ! grep -q looping "$TMP/noloop.out" && [ ! -e "$eflag" ]; then
+  ok "an edit resets the loop guard streak"
+else bad "edit reset: $(cat "$TMP/noloop.out"), flag $(cat "$eflag" 2>/dev/null)"; fi
+
 kill "$SPID" 2>/dev/null || true
 wait "$SPID" 2>/dev/null || true
 SPID=""
