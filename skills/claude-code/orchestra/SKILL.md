@@ -21,7 +21,7 @@ the lane command yourself, it evicts a model.
 *Fallback*: on `timeout` (124), `no-report` (4) or a harness error the run is retried once
 on `ORCHESTRA_FALLBACK_PROFILE` in the same worktree; a budget stop, a model-policy stop, a usage error and Ctrl-C are
 decisions and never retry. The card names the model that answered and the attempt a fallback replaced, so a retry is
-never silent. `orchestra-worker judge <id>` runs one read-only reviewer on `ORCHESTRA_JUDGE_PROFILE` (default `frontier`, in pi: `/judgemodel`) over the
+never silent. `orchestra-worker judge <id>` runs one read-only reviewer on `ORCHESTRA_JUDGE_PROFILE` (default `frontier`) or through agy (`--backend agy --model claude-opus-5-5|gemini-4-neon`, in pi: `/judgemodel`) over the
 spec, report and diff — advisory, not a gate; use it for security, migrations and broad multi-file changes.
 `orchestra-worker doctor --probe` exists for the one failure a run cannot tell apart from a bad lane: a
 provider that answers with a different model than you asked for (renamed, removed, not allowed for the key) — the only

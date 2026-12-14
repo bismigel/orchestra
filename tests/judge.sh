@@ -43,7 +43,7 @@ printf 'hello\n' > "$WT/hello.txt"   # untracked, so it must appear in the judge
 
 cd "$REPO" || exit 1
 out=$("$W" judge T01 --dry-run 2>&1); rc=$?
-[ "$rc" = 0 ] && grep -q "judge: fake/judge (profile frontier)" <<<"$out" && ok "judge resolves the frontier profile" \
+[ "$rc" = 0 ] && grep -q "judge: frontier (pi: fake/judge)" <<<"$out" && ok "judge resolves the frontier profile" \
   || bad "judge dry-run rc $rc: $out"
 grep -qE "prompt: [1-9][0-9]* bytes" <<<"$out" && ok "judge assembles a non-empty prompt" || bad "no prompt size: $out"
 
@@ -69,21 +69,59 @@ assert d["verdict"] == "block" and d["blocking"] == ["hello.txt is not tested"],
 PY
 [ $? = 0 ] && ok "judge.json carries the verdict" || bad "judge.json wrong"
 
-# judgemodel: show, switch and validate the judge profile in the user config.
+# A stub agy: the Antigravity path, including the JSON envelope, without a model.
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/agy" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' '{"status":"SUCCESS","response":"{\"verdict\":\"approve\",\"findings\":[\"ok\"]}"}'
+STUB
+chmod +x "$TMP/bin/agy"
+
+# judgemodel: show, switch (pi profile and agy backend) and validate.
 out=$("$W" judgemodel 2>&1)
-grep -q "judge profile: frontier -> fake/judge" <<<"$out" && ok "judgemodel shows the current judge" || bad "judgemodel: $out"
+grep -q "judge: frontier (pi: fake/judge)" <<<"$out" && ok "judgemodel shows the current judge" || bad "judgemodel: $out"
 out=$("$W" judgemodel glm 2>&1); rc=$?
-[ "$rc" = 0 ] && grep -q "judge profile: glm -> fake/glm" <<<"$out" && grep -qx 'ORCHESTRA_JUDGE_PROFILE=glm' "$XDG_CONFIG_HOME/orchestra/config.env" \
-  && ok "judgemodel switches and writes the config" || bad "judgemodel glm rc $rc: $out"
+[ "$rc" = 0 ] && grep -q "judge: glm (pi: fake/glm)" <<<"$out" && grep -qx 'ORCHESTRA_JUDGE_PROFILE=glm' "$XDG_CONFIG_HOME/orchestra/config.env" \
+  && ok "judgemodel switches a pi profile" || bad "judgemodel glm rc $rc: $out"
 out=$("$W" judgemodel --json 2>&1)
-python3 -I - "$out" <<'PY' && ok "judgemodel --json names the model and the worker model" || bad "judgemodel --json: $out"
+python3 -I - "$out" <<'PY' && ok "judgemodel --json names the pi model and the worker model" || bad "judgemodel --json: $out"
 import json, sys
 d = json.loads(sys.argv[1])
-assert d["profile"] == "glm" and d["model"] == "fake/glm" and d["worker_model"] == "fake/worker-1", d
+assert d["name"] == "glm" and d["backend"] == "pi" and d["model"] == "fake/glm" and d["worker_model"] == "fake/worker-1", d
 PY
+out=$(PATH="$TMP/bin:$PATH" "$W" judgemodel claude 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q "judge: claude (agy: claude-opus-5-5)" <<<"$out" \
+  && grep -qx 'ORCHESTRA_JUDGE_BACKEND=agy' "$XDG_CONFIG_HOME/orchestra/config.env" \
+  && grep -qx 'ORCHESTRA_JUDGE_MODEL=claude-opus-5-5' "$XDG_CONFIG_HOME/orchestra/config.env" \
+  && ok "judgemodel selects claude through agy" || bad "judgemodel claude rc $rc: $out"
+out=$(PATH="$TMP/bin:$PATH" "$W" judgemodel --json 2>&1)
+python3 -I - "$out" <<'PY' && ok "judgemodel --json names the agy backend" || bad "judgemodel agy json: $out"
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["name"] == "claude" and d["backend"] == "agy" and d["model"] == "claude-opus-5-5", d
+PY
+out=$(PATH="$TMP/bin:$PATH" "$W" judgemodel gemini 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q "judge: gemini (agy: gemini-4-neon)" <<<"$out" && ok "judgemodel selects gemini through agy" \
+  || bad "judgemodel gemini rc $rc: $out"
+out=$("$W" judgemodel frontier 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q "judge: frontier (pi: fake/judge)" <<<"$out" && grep -qx 'ORCHESTRA_JUDGE_BACKEND=pi' "$XDG_CONFIG_HOME/orchestra/config.env" \
+  && ok "judgemodel can return to a pi profile" || bad "judgemodel frontier rc $rc: $out"
 out=$("$W" judgemodel nope 2>&1); rc=$?
 [ "$rc" = 2 ] && grep -q "unknown model profile 'nope'" <<<"$out" && ok "judgemodel refuses an unknown profile" \
   || bad "judgemodel nope rc $rc: $out"
+
+# The agy backend end to end (stub): JSON envelope -> answer -> verdict.
+out=$(PATH="$TMP/bin:$PATH" "$W" judge T01 --backend agy --model gemini-4-neon 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q "judge: approve (agy: gemini-4-neon)" <<<"$out" && ok "judge runs the agy backend" \
+  || bad "judge agy rc $rc: $out"
+python3 -I - "$WT/.orchestra/judge.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["verdict"] == "approve" and d["backend"] == "agy: gemini-4-neon", d
+PY
+[ $? = 0 ] && ok "agy verdict is written" || bad "agy judge.json wrong"
+out=$(PATH="$TMP/bin:$PATH" "$W" judge T01 --backend agy --model claude-opus-5-5 --dry-run 2>&1)
+grep -q "judge: claude (agy: claude-opus-5-5)" <<<"$out" && ok "agy dry-run names the model" || bad "agy dry-run: $out"
 
 printf 'judge: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

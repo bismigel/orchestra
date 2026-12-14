@@ -78,6 +78,12 @@ function traceInfo(cwd) {
   });
 }
 
+// Judges that are not pi profiles: agy (Antigravity) runs Claude or Gemini on the host with its own auth.
+const JUDGE_EXTRAS = [
+  { name: "claude", label: "claude       \u2014 Claude Opus 5.5 via Antigravity", model: "claude-opus-5-5" },
+  { name: "gemini", label: "gemini       \u2014 Gemini 4 Neon via Antigravity", model: "gemini-4-neon" },
+];
+
 function judgeInfo(cwd) {
   return new Promise((resolve) => {
     execFile(BIN, ["judgemodel", "--json"], { cwd, timeout: 5000 }, (err, stdout) => {
@@ -212,7 +218,10 @@ export default function (pi) {
     getArgumentCompletions: async (prefix) => {
       const data = await profileList(process.cwd());
       if (!data || !Array.isArray(data.profiles)) return null;
-      const items = data.profiles.map((p) => ({ value: p.name, label: `${p.name} \u2014 ${p.model}` }));
+      const items = [
+        ...data.profiles.map((p) => ({ value: p.name, label: `${p.name} \u2014 ${p.model}` })),
+        ...JUDGE_EXTRAS.map((e) => ({ value: e.name, label: e.label })),
+      ];
       const hits = items.filter((i) => i.value.startsWith(String(prefix || "")));
       return hits.length ? hits : null;
     },
@@ -322,26 +331,28 @@ export default function (pi) {
         return ctx.ui.notify("could not read judge profiles (orchestra-worker judgemodel --json)", "error");
 
       if (want) {
-        if (!data.profiles.some((p) => p.name === want))
-          return ctx.ui.notify(
-            `no profile '${want}' — have: ${data.profiles.map((p) => p.name).join(", ")}`,
-            "error",
-          );
+        const names = [...data.profiles.map((p) => p.name), ...JUDGE_EXTRAS.map((e) => e.name)];
+        if (!names.includes(want))
+          return ctx.ui.notify(`no judge '${want}' — have: ${names.join(", ")}`, "error");
         return ctx.ui.notify(await judgeSwitch(cwd, want), "info");
       }
 
-      const line = (p) =>
-        `${p.name === info.profile ? "\u25cf" : " "} ${String(p.name).padEnd(12)} ${p.model}${p.model === info.worker_model ? "  (worker model)" : ""}`;
+      const opts = [
+        ...data.profiles.map((p) => ({ name: p.name, label: `${String(p.name).padEnd(12)} ${p.model}`, model: p.model })),
+        ...JUDGE_EXTRAS,
+      ];
+      const line = (o) =>
+        `${o.name === info.name ? "\u25cf" : " "} ${o.label}${o.model === info.worker_model ? "  (worker model)" : ""}`;
       if (!ctx.hasUI) {
-        for (const p of data.profiles) ctx.ui.notify(line(p), "info");
+        for (const o of opts) ctx.ui.notify(line(o), "info");
         return;
       }
-      const labels = data.profiles.map(line);
-      const picked = await ctx.ui.select(`Judge model — current: ${info.profile || "none"}`, labels);
+      const labels = opts.map(line);
+      const picked = await ctx.ui.select(`Judge model — current: ${info.name || "none"}`, labels);
       if (!picked) return;
-      const chosen = data.profiles[labels.indexOf(picked)];
+      const chosen = opts[labels.indexOf(picked)];
       if (!chosen) return;
-      if (chosen.name === info.profile) return ctx.ui.notify(`${chosen.name} is already the judge`, "info");
+      if (chosen.name === info.name) return ctx.ui.notify(`${chosen.name} is already the judge`, "info");
       const out = await judgeSwitch(cwd, chosen.name);
       const note =
         chosen.model === info.worker_model
