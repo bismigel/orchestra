@@ -38,6 +38,7 @@
 #   orchestra-worker decide report [--json]   Jev against your calls
 #   orchestra-worker doctor                   check the setup: sandbox, harness, key, model, base, gate
 #   orchestra-worker guide [--list | <name> [--toc | --section <n|text> | --cat]]   guides, a piece at a time
+#   orchestra-worker judgemodel [name]   show or set the independent judge profile (default frontier)
 #   orchestra-worker trace [off|langfuse|langsmith|both]   show or set worker tracing in the user config;
 #                                    'trace' alone prints the current backend, endpoint and extension path
 #   orchestra-worker profile [name]   show or switch the model profile (model+key pair) in the user config;
@@ -82,8 +83,9 @@ main() {
     guide|docs) cmd_guide "$here" "$@" ;;
     profile) cmd_profile "$here" "$@" ;;
     trace) cmd_trace "$here" "$@" ;;
+    judgemodel) cmd_judgemodel "$here" "$@" ;;
     -h|--help|help|"") sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; return 0 ;;
-    *) die "unknown command: $cmd (try: run, status, watch, edit, stop, review, judge, scout, decide, prove, land, clean, history, doctor, guide, profile, trace, board)" ;;
+    *) die "unknown command: $cmd (try: run, status, watch, edit, stop, review, judge, judgemodel, scout, decide, prove, land, clean, history, doctor, guide, profile, trace, board)" ;;
   esac
 }
 
@@ -1674,6 +1676,52 @@ cmd_lessons() {
   python3 -I "$here/lib/review.py" --task "$task" --worktree "$wt" --base "$ORCHESTRA_BASE" \
     --spec "$(spec_file "$wt" "$task")" --generated "$ORCHESTRA_GENERATED" --checks "$(checks "$wt" "$task")" \
     --tree "$(work_tree "$wt")" --json | python3 -I "$here/lib/lessons.py" --task "$task"
+}
+
+# cmd_judgemodel: show or set ORCHESTRA_JUDGE_PROFILE in the user config. The judge should be a different model family
+# from the worker; this command names the one it would be, and warns when they are the same.
+cmd_judgemodel() {
+  local here=$1; shift
+  local json=0
+  [ "${1:-}" = --json ] && { json=1; shift; }
+  local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=""
+  ORCHESTRA_NEEDS_MODEL=0 load_config "${repo:-/nonexistent-orchestra}"
+  local g="${XDG_CONFIG_HOME:-$HOME/.config}/orchestra/config.env"
+  local cur=${ORCHESTRA_JUDGE_PROFILE:-frontier}
+  local model; model=$(judge_profile "$cur" "${repo:-/nonexistent-orchestra}")
+  if [ $# -eq 0 ]; then
+    if [ "$json" = 1 ]; then
+      python3 -I -c 'import json,sys; print(json.dumps({"profile":sys.argv[1],"model":sys.argv[2],"worker_model":sys.argv[3]}))' \
+        "$cur" "$model" "${ORCHESTRA_MODEL:-}"
+    else
+      printf 'judge profile: %s -> %s\n' "$cur" "${model:-<undefined>}"
+      if [ -n "$model" ] && [ "$model" = "${ORCHESTRA_MODEL:-}" ]; then
+        printf 'note: %s is the worker model too; the judge is not independent\n' "$model"
+      fi
+    fi
+    return 0
+  fi
+  local name=$1 newmodel
+  newmodel=$(judge_profile "$name" "${repo:-/nonexistent-orchestra}")
+  [ -n "$newmodel" ] || die "unknown model profile '$name' (profiles are the case labels in $g)"
+  [ -f "$g" ] || die "no user config at $g (copy config/config.example.env to start one)"
+  python3 -I - "$g" "$name" <<'PY'
+import os, re, sys, tempfile
+path, name = sys.argv[1:]
+text = open(path).read()
+line = "ORCHESTRA_JUDGE_PROFILE=%s" % name
+if re.search(r"^ORCHESTRA_JUDGE_PROFILE=.*$", text, re.M):
+    text = re.sub(r"^ORCHESTRA_JUDGE_PROFILE=.*$", line, text, count=1, flags=re.M)
+else:
+    text = text.rstrip("\n") + "\n" + line + "\n"
+mode = os.stat(path).st_mode & 0o777
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".config.env.")
+os.write(fd, text.encode()); os.close(fd); os.chmod(tmp, mode); os.replace(tmp, path)
+PY
+  printf 'judge profile: %s -> %s\n' "$name" "$newmodel"
+  if [ "$newmodel" = "${ORCHESTRA_MODEL:-}" ]; then
+    printf 'note: %s is the worker model too; the judge is not independent\n' "$newmodel"
+  fi
 }
 
 # cmd_trace: show or set worker tracing. A backend is a name plus the collector port it posts to; the collector owns
