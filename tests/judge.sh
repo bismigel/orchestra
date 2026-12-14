@@ -56,12 +56,12 @@ out=$("$W" judge T01 --profile nope --dry-run 2>&1); rc=$?
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/pi" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\"verdict\":\"block\",\"blocking\":[\"hello.txt is not tested\"],\"findings\":[\"minor\"]}"}]}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\"verdict\":\"block\",\"blocking\":[\"hello.txt is not tested\"],\"findings\":[\"minor\"]"}]}}'
 STUB
 chmod +x "$TMP/bin/pi"
 out=$(PATH="$TMP/bin:$PATH" ORCHESTRA_JUDGE_TIMEOUT=5 "$W" judge T01 2>&1); rc=$?
 [ "$rc" = 0 ] && grep -q "judge: block" <<<"$out" && grep -q "BLOCKING  hello.txt is not tested" <<<"$out" \
-  && ok "judge parses a verdict and writes it" || bad "judge stub rc $rc: $out"
+  && ok "judge parses a truncated verdict and writes it" || bad "judge stub rc $rc: $out"
 python3 -I - "$WT/.orchestra/judge.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))

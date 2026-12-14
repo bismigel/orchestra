@@ -337,9 +337,15 @@ cmd_run() {
       printf -- '---\nid: %s\ntitle: %s\n---\n\n## Goal\n\n%s\n' "$task" "$prompt_title" "$prompt_spec"
     } > "$state/spec.md"
     spec=".orchestra/spec.md"
-  elif [ -z "$feedback" ] && [ ! -f "$wt/$spec" ]; then
-    # The worker sees only the worktree: a spec that lives elsewhere (uncommitted, another repo) is copied in.
-    cp "$spec" "$state/spec.md"; spec=".orchestra/spec.md"
+  elif [ -z "$feedback" ]; then
+    if [ ! -f "$wt/$spec" ]; then
+      # The worker sees only the worktree: a spec that lives elsewhere (uncommitted, another repo) is copied in.
+      cp "$spec" "$state/spec.md"; spec=".orchestra/spec.md"
+    else
+      # A repo-resident spec stays the run's spec (the stale check compares it with the base), but review, artifact
+      # and judge read .orchestra/spec.md after the run: keep a durable copy too.
+      [ "$spec" = ".orchestra/spec.md" ] || cp "$spec" "$state/spec.md"
+    fi
   fi
   if [ "$dry" = 0 ] && [ "${ORCHESTRA_BOARD:-auto}" != off ]; then
     local -a cargs=(--repo "$repo" --task "$task" --out "$state/context.md")
@@ -2293,14 +2299,20 @@ for line in raw.splitlines():
             parts = [x.get("text", "") for x in content if isinstance(x, dict) and x.get("type") == "text"]
             if parts:
                 text = "\n".join(parts)
+# A judge usually returns one JSON object, but a model can stop one brace short (seen with glm-5.3: valid content,
+# no final `}`). Try the object as written, then with up to three missing closing braces appended.
 verdict = None
-for match in re.finditer(r"\{.*\}", text, re.S):
-    try:
-        candidate = json.loads(match.group(0))
-    except ValueError:
-        continue
-    if isinstance(candidate, dict) and "verdict" in candidate:
-        verdict = candidate
+start = text.find("{")
+if start >= 0:
+    body = text[start:]
+    for extra in ("", "}", "}}", "}}}"):
+        try:
+            candidate = json.loads(body + extra)
+        except ValueError:
+            continue
+        if isinstance(candidate, dict) and "verdict" in candidate:
+            verdict = candidate
+            break
 record = {
     "model": model,
     "profile": profile,
