@@ -4,13 +4,14 @@
 #
 #   LANGFUSE_HOST=http://langfuse.lan          # or https://cloud.langfuse.com
 #   LANGFUSE_PROJECT_ID=<project id> \
-#   LANGFUSE_AUTH_HEADER="Bearer $SK"
+#   LANGFUSE_AUTH_HEADER="Basic $(printf '%s' "$PK:$SK" | base64 -w0)"
 #   nix run nixpkgs#opentelemetry-collector-contrib -- --config examples/tracing/collector.yaml
 #
-# Verified on the estate's Langfuse build: Authorization is Bearer <secret-key>, plus langfuse-project-id and
-# x-langfuse-ingestion-version: 4. LANGFUSE_AUTH_HEADER still carries the whole value, so a different build is one env
-# change, not a YAML edit. The traces path is <base>/api/public/otel/v1/traces; the exporter appends /v1/traces.
-#   LANGFUSE_AUTH_HEADER="Bearer $SK"
+# Measured on the estate's Langfuse 3.174.0, three ways: Basic base64(<public-key>:<secret-key>) returns 200, Bearer
+# <secret-key> returns 401, alongside langfuse-project-id and x-langfuse-ingestion-version: 4. (An earlier note said
+# Bearer; that was wrong for this build.) LANGFUSE_AUTH_HEADER still carries the whole value, so a different build is
+# one env change, not a YAML edit. The traces path is <base>/api/public/otel/v1/traces; the exporter appends /v1/traces.
+#   LANGFUSE_AUTH_HEADER="Basic $(printf '%s' "$PK:$SK" | base64 -w0)"
 # OTLP/HTTP only; Langfuse does not accept gRPC.
 receivers:
   otlp:

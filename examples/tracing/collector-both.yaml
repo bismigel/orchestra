@@ -14,6 +14,7 @@ exporters:
   otlphttp/langfuse:
     endpoint: ${env:LANGFUSE_HOST}/api/public/otel
     headers:
+      # Basic base64(pk:sk) on Langfuse 3.174.0; Bearer returns 401 there.
       Authorization: "${env:LANGFUSE_AUTH_HEADER}"
       langfuse-project-id: "${env:LANGFUSE_PROJECT_ID}"
       x-langfuse-ingestion-version: "4"
