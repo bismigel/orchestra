@@ -27,6 +27,12 @@ main() {
   done
   if [ "$uninstall" = 1 ]; then
     rm -f "$bin/orchestra-worker" "$bin/orchestra-task"
+    local p l
+    for p in orchestra-worker orchestra-task; do
+      l="$HOME/.pi/agent/bin/$p"
+      [ -L "$l" ] || continue
+      case "$(readlink "$l")" in "$share"/*|"$here"/bin/*) rm -f "$l" ;; esac
+    done
     rm -rf "$share"
     local l; for l in "$skills"/*; do
       [ -L "$l" ] && case "$(readlink "$l")" in "$here"/skills/*) rm -f "$l" ;; esac
@@ -64,6 +70,17 @@ main() {
   mv -T "$share/current.tmp" "$share/current"
   ln -sfn "$share/current/bin/orchestra-worker" "$bin/orchestra-worker"
   ln -sfn "$share/current/bin/orchestra-task" "$bin/orchestra-task"
+  # ~/.pi/agent/bin is FIRST on PATH on this workstation and held a symlink into the checkout: install.sh only
+  # repointed ~/.local/bin, so the command agents actually ran was still the checkout. Repoint the links that exist
+  # there too; never create them, and never point one into the checkout.
+  local pib="" p
+  for p in orchestra-worker orchestra-task; do
+    if [ -L "$HOME/.pi/agent/bin/$p" ]; then
+      ln -sfn "$share/current/bin/$p" "$HOME/.pi/agent/bin/$p"
+      pib="$pib $p"
+    fi
+  done
+  if [ -n "$pib" ]; then piline="repointed:$pib"; else piline="none under ~/.pi/agent/bin (none created)"; fi
   local d name names=""
   local -a linked=()
   for d in "$here"/skills/claude-code/*/; do
@@ -108,13 +125,14 @@ installed:
   $bin/orchestra-worker -> $share/current/bin/orchestra-worker
   $bin/orchestra-task   -> $share/current/bin/orchestra-task
   copy: $share/current -> $(basename "$ver") (source $here @ $commit$([ "$dirty" = 1 ] && echo +dirty))
+  pi bin: $piline
   Claude Code skills in $skills:$names
 $cmd_lines
 To make every Claude Code session use it, add to ~/.claude/CLAUDE.md:
   - Delegate mechanical coding work with the orchestra skill: I decide (design, rules, risky test cases) and review;
     workers (orchestra-worker) only implement settled specs. Never delegate judgment calls.
 Other orchestrators: point their instruction file at $share/current/docs/orchestrator-guide.md
-Re-run ./install.sh after changing the checkout; `orchestra-worker doctor` fails on a stale copy.
+Re-run ./install.sh after changing the checkout; 'orchestra-worker doctor' fails on a stale copy.
 EOF
   if [ "$ops" = 0 ]; then
     echo 'ops skills not installed (./install.sh --ops adds ops-change and ops-incident)'

@@ -2167,6 +2167,25 @@ cmd_doctor() {
     stale) fail_ "worker copy is STALE: installed $cinc, checkout $csrc - run ./install.sh" ;;
     unavailable) warn_ "worker copy: cannot verify against $csrc (installed $cinc)" ;;
   esac
+  # PATH shadowing: the command agents type must resolve to the installed copy, not to a checkout earlier on PATH.
+  # Measured 2026-12-14: ~/.pi/agent/bin/orchestra-worker (first on PATH) pointed into the checkout, so the copy was
+  # installed but the run still executed the mutable file.
+  local wcmd wresolved wshare="$HOME/.local/share/orchestra/versions"
+  wcmd=$(command -v orchestra-worker 2>/dev/null || true)
+  if [ -z "$wcmd" ]; then
+    echo "info  worker on PATH: not found"
+  else
+    wresolved=$(readlink -f "$wcmd" 2>/dev/null || true)
+    case "$wresolved" in
+      "$wshare"/*) ok_ "worker on PATH: $wcmd -> ${wresolved/#"$HOME"/\~}" ;;
+      *)
+        if [ "$wresolved" = "$ORCHESTRA_HERE/bin/orchestra-worker" ] && [ ! -f "$ORCHESTRA_HERE/.source" ]; then
+          ok_ "worker on PATH: $wcmd (checkout; doctor is running from a checkout)"
+        else
+          fail_ "worker on PATH is shadowed: $wcmd -> ${wresolved:-?} is not under $wshare - fix PATH or run ./install.sh"
+        fi ;;
+    esac
+  fi
   # Model
   if [ -z "$ORCHESTRA_MODEL" ]; then fail_ "ORCHESTRA_MODEL is not set"
   elif model_allowed "$ORCHESTRA_MODEL"; then ok_ "model $ORCHESTRA_MODEL (allowed: $ORCHESTRA_ALLOWED_MODELS)"
