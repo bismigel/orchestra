@@ -5,7 +5,7 @@
 #   LANGFUSE_HOST=http://langfuse.lan          # or https://cloud.langfuse.com
 #   LANGFUSE_PROJECT_ID=<project id> \
 #   LANGFUSE_AUTH_HEADER="Bearer $SK"
-#   nix run nixpkgs#otelcol-contrib -- --config examples/tracing/collector.yaml
+#   nix run nixpkgs#opentelemetry-collector-contrib -- --config examples/tracing/collector.yaml
 #
 # Verified on the estate's Langfuse build: Authorization is Bearer <secret-key>, plus langfuse-project-id and
 # x-langfuse-ingestion-version: 4. LANGFUSE_AUTH_HEADER still carries the whole value, so a different build is one env
