@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install orchestra for the current user: links the CLI, the Claude Code skills and a starter config.
-#   ./install.sh            install (idempotent; links point at this checkout, so `git pull` updates them)
+#   ./install.sh            install (idempotent; installs a stable copy and points the CLI at it; re-run to update)
 #   ./install.sh --ops      also link the ops skills (ops-change, ops-incident)
 #   ./install.sh --uninstall
 set -euo pipefail
@@ -16,6 +16,7 @@ EOF
 main() {
   local here; here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
   local bin="$HOME/.local/bin" cfg="${XDG_CONFIG_HOME:-$HOME/.config}/orchestra" skills="$HOME/.claude/skills"
+  local share="$HOME/.local/share/orchestra"
   local ops=0 uninstall=0 arg
   for arg in "$@"; do
     case "$arg" in
@@ -26,6 +27,7 @@ main() {
   done
   if [ "$uninstall" = 1 ]; then
     rm -f "$bin/orchestra-worker" "$bin/orchestra-task"
+    rm -rf "$share"
     local l; for l in "$skills"/*; do
       [ -L "$l" ] && case "$(readlink "$l")" in "$here"/skills/*) rm -f "$l" ;; esac
     done
@@ -46,8 +48,22 @@ main() {
       "$here"/skills/*) [ -e "$l" ] || rm -f "$l" ;;
     esac
   done
-  ln -sfn "$here/bin/orchestra-worker" "$bin/orchestra-worker"
-  ln -sfn "$here/bin/orchestra-task" "$bin/orchestra-task"
+  # A stable runtime copy. `bin/orchestra-worker` is a script that reads itself incrementally by byte offset, so a
+  # worker must never execute a file another agent can edit mid-flight (a run was corrupted that way on 2026-12-14:
+  # line 3096 on a 3095-line file). The copy is versioned, and `current` is swapped atomically, so a run that started
+  # on an older version keeps it while the next run gets the new one. `~/.local/bin` points at the copy, never into
+  # this checkout.
+  local commit dirty=0 ver
+  commit=$(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo unknown)
+  if git -C "$here" status --porcelain -- bin lib prompts docs schemas config 2>/dev/null | grep -q .; then dirty=1; fi
+  ver="$share/versions/${commit}-$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p "$ver"
+  cp -a "$here/bin" "$here/lib" "$here/prompts" "$here/docs" "$here/schemas" "$here/config" "$ver/"
+  printf 'repo=%s\ncommit=%s\ndirty=%s\n' "$here" "$commit" "$dirty" > "$ver/.source"
+  ln -sfn "versions/$(basename "$ver")" "$share/current.tmp"
+  mv -T "$share/current.tmp" "$share/current"
+  ln -sfn "$share/current/bin/orchestra-worker" "$bin/orchestra-worker"
+  ln -sfn "$share/current/bin/orchestra-task" "$bin/orchestra-task"
   local d name names=""
   local -a linked=()
   for d in "$here"/skills/claude-code/*/; do
@@ -89,14 +105,16 @@ main() {
   case ":$PATH:" in *":$bin:"*) ;; *) echo "add $bin to your PATH" ;; esac
   cat <<EOF
 installed:
-  $bin/orchestra-worker -> $here/bin/orchestra-worker
-  $bin/orchestra-task   -> $here/bin/orchestra-task
+  $bin/orchestra-worker -> $share/current/bin/orchestra-worker
+  $bin/orchestra-task   -> $share/current/bin/orchestra-task
+  copy: $share/current -> $(basename "$ver") (source $here @ $commit$([ "$dirty" = 1 ] && echo +dirty))
   Claude Code skills in $skills:$names
 $cmd_lines
 To make every Claude Code session use it, add to ~/.claude/CLAUDE.md:
   - Delegate mechanical coding work with the orchestra skill: I decide (design, rules, risky test cases) and review;
     workers (orchestra-worker) only implement settled specs. Never delegate judgment calls.
-Other orchestrators: point their instruction file at $here/docs/orchestrator-guide.md
+Other orchestrators: point their instruction file at $share/current/docs/orchestrator-guide.md
+Re-run ./install.sh after changing the checkout; `orchestra-worker doctor` fails on a stale copy.
 EOF
   if [ "$ops" = 0 ]; then
     echo 'ops skills not installed (./install.sh --ops adds ops-change and ops-incident)'
