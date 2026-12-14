@@ -57,6 +57,7 @@ set -euo pipefail
 
 # A stable installed copy may run this file from ~/.local/share/orchestra/versions/...; `orchestra-worker source` names
 # the commit it is, and `doctor` fails when the copy and the checkout disagree. Re-run ./install.sh to update it.
+# Update it with ./install.sh from the checkout; a running worker keeps the version it started on.
 # Everything lives in main(), called on the last line: bash then parses the whole file before running it, so
 # editing this script while a worker runs cannot corrupt that run (bash otherwise reads scripts lazily).
 main() {
