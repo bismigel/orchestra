@@ -56,8 +56,10 @@ Two kinds of note, kept apart so the orchestrator can act fast:
   `"rendered_diff": ["…"]`, in `.orchestra/report.json`.
 
 ## Checks
-Run them; do not just claim them: the acceptance checks in the spec, then {{CHECKS}}. A test that is skipped (for
-example because a database or service is missing) has not passed: make it run, or report that you could not.
+While you iterate, run only the targeted check for what you just changed (one test file, one package, a lint on the
+files you touched). Run the acceptance checks in the spec and then {{CHECKS}} **once on your final state**, and again
+only if a later edit changes code: do not re-run the full suite after every edit. A test that is skipped (for example
+because a database or service is missing) has not passed: make it run, or report that you could not.
 
 ## Report
 When done, or stuck after a genuine attempt, write `.orchestra/report.json` (valid JSON only) and stop:
