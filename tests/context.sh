@@ -240,6 +240,7 @@ SPEC
   out=$(cd "$IREPO" && "$W" run R1 --spec docs/work/tasks/R1-context.md --skip-lint 2>&1); rc=$?
   check_rc 0 "run with a planning pack exits 0" "$rc"
   local R1WT="$TMP/irepo-worktrees/R1"
+  if [ -f "$R1WT/.orchestra/notes.md" ]; then ok "run pre-creates the notes ledger"; else bad "run wrote no .orchestra/notes.md"; fi
   if [ -f "$R1WT/.orchestra/context.md" ]; then
     ok "run writes .orchestra/context.md"
     file_has "$R1WT/.orchestra/context.md" "Integration hard rule: keep the invariant." "the run bundle has the hard rules"

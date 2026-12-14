@@ -79,6 +79,11 @@ cap that works on a free lane** — every local run costs `$0.0000`, so `ORCHEST
 looping worker would run to the timeout. The card names which cap fired (`OVER CALL LIMIT` vs `OVER BUDGET`). Claude
 Code's headless runs take a turn limit for the same reason.
 
+**Loop guard.** `ORCHESTRA_LOOP_TURNS=20` (default; 0 disables) stops a worker that spends that many consecutive turns
+reading the same one or two files with no `edit`/`write` in between — measured on a real run that walked one file line
+by line with `grep | sed -n` for 116 turns, burning ~7M cache-read context tokens and needing two compactions. Exit 5,
+same kill path; the card says `LOOPING`.
+
 **Budget.** `ORCHESTRA_MAX_COST=0.50` (dollars per run) stops a run whose responses add up to more: exit 5, and the
 card says `OVER BUDGET`. It is the guard against a looping worker; the timeout only bounds time. Stopping
 `orchestra-worker` itself (Ctrl-C, or your agent stopping the background command) stops the worker too (exit 130) —

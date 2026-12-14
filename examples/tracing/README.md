@@ -120,10 +120,18 @@ Confirmed on the estate's Langfuse 3.174.0 for a traced run: 12 GENERATION, 13 S
 maps only what it recognises, so a run that sent 100 spans can land as ~40 observations; VictoriaTraces keeps every
 span, so nothing is lost.
 
-The gap is **cost**: Langfuse prices a generation from its model table, and a local model such as `local-xtx` is not
-in it, so every generation shows `totalCost: 0`. That is fixed on the Langfuse/collector side (register a price, or
-send `langfuse.observation.cost_details`), not by changing the worker. Do not mistake a zero cost for a free model in
-the dashboard.
+Two gaps measured in the 2026-12-14 trace review (21 traces, 2,675 observations):
+
+- **Cost.** Langfuse prices a generation from its model table, and a local model such as `local-auto` is not in it, so
+  every generation shows `totalCost: 0`. Fixed on the Langfuse/collector side (register a price, or send
+  `langfuse.observation.cost_details`), not by changing the worker. Do not mistake a zero cost for a free model in the
+  dashboard; use `usageDetails` instead — it carries `input`, `output`, `cache_read_input_tokens`,
+  `cache_creation_input_tokens` and `total` per generation even when the model is unpriced.
+- **Compaction model is `unknown`.** `pi-telemetry` 0.1.47 publishes compaction as an auxiliary generation with
+  `model: {provider: unknown, model: unknown}`; the real session model is in `modelParameters.sessionModel` (e.g.
+  `local-auto`) and the observation name is `Compaction [#N]`. The token counts are complete, so a dashboard can still
+  chart compactions; to show the model, map `sessionModel` to the model name with a collector transform (or fix it in
+  `pi-telemetry`). The four compactions in that review (T103, T104, T105×2) all show this.
 
 Keep **`service.name=orchestra-worker`** stable: the estate collector's fan-out keys on it. Renaming it silently
 stops the Langfuse half while VictoriaTraces keeps working.

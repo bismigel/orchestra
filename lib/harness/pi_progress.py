@@ -25,6 +25,26 @@ NEEDLES = ('"tool_execution_start"', '"turn_end"', '"message_end"', '"agent_end"
 
 SHORT_TOOLS = ("read", "edit", "write")
 
+# Paths in a bash command (for the read-only loop guard). A token with a dot and a short extension, or a path with
+# a slash; enough to notice a worker that keeps grepping/sed-ing the same file while never editing anything.
+_FILE_RE = re.compile(r'(?<![\w./-])(?:[\w.@+-]+/)*[\w.@+-]+\.[A-Za-z][A-Za-z0-9]{0,7}(?![\w./-])')
+
+
+def files_in(event, cwd):
+    """Normalised file paths a tool call touches, for loop detection (empty when none is obvious)."""
+    args = event.get("args")
+    if not isinstance(args, dict):
+        return set()
+    out = set()
+    path = args.get("path")
+    if isinstance(path, str):
+        out.add(strip_cwd(path, cwd))
+    command = args.get("command")
+    if isinstance(command, str):
+        for m in _FILE_RE.findall(command):
+            out.add(strip_cwd(m, cwd))
+    return out
+
 
 def want(line):
     for needle in NEEDLES:
@@ -199,7 +219,7 @@ def _alive(pid):
 
 class Follower:
     def __init__(self, path, task, start, heartbeat, poll, max_cost=0.0, kill_pid=0, flag="", quiet=False,
-                 parent=0, max_calls=0):
+                 parent=0, max_calls=0, loop_turns=0):
         # The process this reader belongs to. Explicit beats getppid(): an orphan is reparented to the nearest
         # subreaper (systemd --user, herdr, a container init), so comparing getppid() with a value captured at
         # startup can compare the subreaper with itself and never fire.
@@ -222,6 +242,11 @@ class Follower:
         self.buffer = ""
         self.cwd = ""
         self.calls = 0
+        self.loop_turns = loop_turns  # 0: off. Consecutive turns with no edit/write on at most 2 files.
+        self.turn_files = set()
+        self.turn_edited = False
+        self.streak = 0
+        self.streak_files = set()
         self.compactions = 0
         self.truncations = 0
         self.last_tool = start
@@ -250,10 +275,15 @@ class Follower:
             tool, target = action(event, self.cwd)
             self.calls += 1
             self.emit(f"{self.task} {self.elapsed()} #{self.calls} {tool:<5} {target}".rstrip())
+            if tool in ("edit", "write"):
+                self.turn_edited = True
+            self.turn_files |= files_in(event, self.cwd)
             self.check_calls()
             now = time.time()
             self.last_tool = now
             self.last_beat = now
+        elif kind == "turn_end":
+            self.end_turn()
         elif kind == "compaction_start":
             # pi forwards every session event in --mode json, so context pressure is already in the log; nobody read it.
             # `overflow` means the model hit the wall, `threshold` is the routine auto-compaction: say which, because a
@@ -280,6 +310,26 @@ class Follower:
                 except (TypeError, ValueError):
                     pass
                 self.check_budget()
+
+    def end_turn(self):
+        """Stop a worker stuck reading the same one or two files turn after turn with no edit (measured T105: 116
+        consecutive bash grep/sed turns on one file, ~7M context tokens, then two compactions). A turn that edited
+        anything resets the streak; a turn that touched many files is exploration, not a loop."""
+        if self.turn_edited:
+            self.streak = 0
+            self.streak_files = set()
+        else:
+            self.streak += 1
+            self.streak_files |= self.turn_files
+            if (not self.tripped and self.loop_turns > 0 and self.streak >= self.loop_turns
+                    and len(self.streak_files) <= 2):
+                self.tripped = True
+                self.emit(f"{self.task} {self.elapsed()} \u25a0 looping: {self.streak} turns with no edit "
+                          f"({len(self.streak_files)} file(s)), stopping the run", always=True)
+                self.write_flag(f"loop {self.streak} {len(self.streak_files)}\n")
+                self.stop_run()
+        self.turn_files = set()
+        self.turn_edited = False
 
     def check_calls(self):
         """Stop a looping worker by tool calls. ORCHESTRA_MAX_COST cannot fire on a local lane: every run there costs
@@ -387,6 +437,8 @@ def build_parser():
     follow.add_argument("--kill", type=int, default=0)
     follow.add_argument("--max-calls", type=int, default=0,
                         help="stop the run after this many tool calls (the cap that works on a free local lane)")
+    follow.add_argument("--loop-turns", type=int, default=0,
+                        help="stop a run stuck in N consecutive turns with no edit on 1-2 files (0: off)")
     follow.add_argument("--parent", type=int, default=0,
                         help="the process this reader belongs to: exit when it is gone (default: our parent)")
     follow.add_argument("--flag", default="")
@@ -408,7 +460,7 @@ def main(argv=None):
     if args.command == "tail":
         return cmd_tail(args.events, args.lines)
     follower = Follower(args.events, args.task, args.start, args.heartbeat, args.poll,
-                        args.max_cost, args.kill, args.flag, args.quiet, args.parent, args.max_calls)
+                        args.max_cost, args.kill, args.flag, args.quiet, args.parent, args.max_calls, args.loop_turns)
     return follower.run()
 
 
