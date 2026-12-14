@@ -38,7 +38,7 @@
 #   orchestra-worker decide report [--json]   Jev against your calls
 #   orchestra-worker doctor                   check the setup: sandbox, harness, key, model, base, gate
 #   orchestra-worker guide [--list | <name> [--toc | --section <n|text> | --cat]]   guides, a piece at a time
-#   orchestra-worker judgemodel [name]   show or set the independent judge profile (default frontier)
+#   orchestra-worker judgemodel [claude|gemini|<profile>]   show or set the independent judge (default frontier)
 #   orchestra-worker trace [off|langfuse|langsmith|both]   show or set worker tracing in the user config;
 #                                    'trace' alone prints the current backend, endpoint and extension path
 #   orchestra-worker profile [name]   show or switch the model profile (model+key pair) in the user config;
@@ -133,7 +133,11 @@ load_config() {
   ORCHESTRA_MAX_PARALLEL=${ORCHESTRA_MAX_PARALLEL:-2}
   ORCHESTRA_QUEUE_TIMEOUT=${ORCHESTRA_QUEUE_TIMEOUT:-7200}       # --queue: max seconds to wait for a slot
   ORCHESTRA_QUEUE_POLL=${ORCHESTRA_QUEUE_POLL:-5}                # --queue: seconds between slot checks
-  ORCHESTRA_JUDGE_PROFILE=${ORCHESTRA_JUDGE_PROFILE:-frontier}   # `judge`: an independent model profile
+  ORCHESTRA_JUDGE_PROFILE=${ORCHESTRA_JUDGE_PROFILE:-frontier}   # `judge`: an independent pi model profile
+  ORCHESTRA_JUDGE_BACKEND=${ORCHESTRA_JUDGE_BACKEND:-pi}         # `judge`: pi | agy
+  ORCHESTRA_JUDGE_MODEL=${ORCHESTRA_JUDGE_MODEL:-}               # `judge` on agy: claude-opus-5-5 | gemini-4-neon
+  ORCHESTRA_JUDGE_EFFORT=${ORCHESTRA_JUDGE_EFFORT:-medium}       # `judge` on agy: low|medium|high|xhigh|max
+  ORCHESTRA_AGY_BIN=${ORCHESTRA_AGY_BIN:-agy}                    # `judge` on agy: the CLI
   ORCHESTRA_JUDGE_TIMEOUT=${ORCHESTRA_JUDGE_TIMEOUT:-300}        # `judge`: seconds for the review turn
   ORCHESTRA_JUDGE_MAX_DIFF=${ORCHESTRA_JUDGE_MAX_DIFF:-120000}   # `judge`: bytes of diff sent (then truncated)
   # GPU lane (malunggay-ai): one model holds the card, so a profile on a lane that is not loaded cannot start.
@@ -1684,8 +1688,9 @@ cmd_lessons() {
     --tree "$(work_tree "$wt")" --json | python3 -I "$here/lib/lessons.py" --task "$task"
 }
 
-# cmd_judgemodel: show or set ORCHESTRA_JUDGE_PROFILE in the user config. The judge should be a different model family
-# from the worker; this command names the one it would be, and warns when they are the same.
+# cmd_judgemodel: show or set the independent judge. A judge is a backend plus a model: pi profiles stay the default,
+# and `claude` / `gemini` select agy (Antigravity) with claude-opus-5-5 / gemini-4-neon. The judge should be a
+# different model family from the worker; this command names the one it would be and warns when they are the same.
 cmd_judgemodel() {
   local here=$1; shift
   local json=0
@@ -1693,39 +1698,60 @@ cmd_judgemodel() {
   local repo; repo=$(git rev-parse --show-toplevel 2>/dev/null) || repo=""
   ORCHESTRA_NEEDS_MODEL=0 load_config "${repo:-/nonexistent-orchestra}"
   local g="${XDG_CONFIG_HOME:-$HOME/.config}/orchestra/config.env"
-  local cur=${ORCHESTRA_JUDGE_PROFILE:-frontier}
-  local model; model=$(judge_profile "$cur" "${repo:-/nonexistent-orchestra}")
+  local backend=${ORCHESTRA_JUDGE_BACKEND:-pi} name model
+  if [ "$backend" = agy ]; then
+    model=${ORCHESTRA_JUDGE_MODEL:-gemini-4-neon}
+    name=$(judge_name_for_model "$model")
+  else
+    name=${ORCHESTRA_JUDGE_PROFILE:-frontier}
+    model=$(judge_profile "$name" "${repo:-/nonexistent-orchestra}")
+  fi
   if [ $# -eq 0 ]; then
     if [ "$json" = 1 ]; then
-      python3 -I -c 'import json,sys; print(json.dumps({"profile":sys.argv[1],"model":sys.argv[2],"worker_model":sys.argv[3]}))' \
-        "$cur" "$model" "${ORCHESTRA_MODEL:-}"
+      python3 -I -c 'import json,sys; print(json.dumps({"name":sys.argv[1],"backend":sys.argv[2],"model":sys.argv[3],"worker_model":sys.argv[4]}))' \
+        "$name" "$backend" "$model" "${ORCHESTRA_MODEL:-}"
     else
-      printf 'judge profile: %s -> %s\n' "$cur" "${model:-<undefined>}"
-      if [ -n "$model" ] && [ "$model" = "${ORCHESTRA_MODEL:-}" ]; then
+      printf 'judge: %s (%s: %s)\n' "$name" "$backend" "${model:-<undefined>}"
+      if [ -z "$model" ]; then
+        printf 'note: no model resolved; set ORCHESTRA_JUDGE_PROFILE or ORCHESTRA_JUDGE_MODEL\n'
+      elif [ "$backend" = pi ] && [ "$model" = "${ORCHESTRA_MODEL:-}" ]; then
         printf 'note: %s is the worker model too; the judge is not independent\n' "$model"
       fi
     fi
     return 0
   fi
-  local name=$1 newmodel
-  newmodel=$(judge_profile "$name" "${repo:-/nonexistent-orchestra}")
-  [ -n "$newmodel" ] || die "unknown model profile '$name' (profiles are the case labels in $g)"
+  local want=$1 newbackend=pi newmodel="" newprofile="" storemodel=""
+  case "$want" in
+    claude) newbackend=agy; newmodel=${ORCHESTRA_CLAUDE_MODEL:-claude-opus-5-5}; storemodel=$newmodel ;;
+    gemini) newbackend=agy; newmodel=${ORCHESTRA_GEMINI_MODEL:-gemini-4-neon}; storemodel=$newmodel ;;
+    *)
+      newprofile=$want
+      newmodel=$(judge_profile "$want" "${repo:-/nonexistent-orchestra}")
+      [ -n "$newmodel" ] || die "unknown model profile '$want' (profiles are the case labels in $g; or claude / gemini)"
+      ;;
+  esac
+  if [ "$newbackend" = agy ]; then
+    command -v "${ORCHESTRA_AGY_BIN:-agy}" >/dev/null 2>&1 || die "agy is not on PATH (set ORCHESTRA_AGY_BIN)"
+  fi
   [ -f "$g" ] || die "no user config at $g (copy config/config.example.env to start one)"
-  python3 -I - "$g" "$name" <<'PY'
+  python3 -I - "$g" "$newbackend" "$newprofile" "$storemodel" <<'PY'
 import os, re, sys, tempfile
-path, name = sys.argv[1:]
+path, backend, profile, model = sys.argv[1:]
 text = open(path).read()
-line = "ORCHESTRA_JUDGE_PROFILE=%s" % name
-if re.search(r"^ORCHESTRA_JUDGE_PROFILE=.*$", text, re.M):
-    text = re.sub(r"^ORCHESTRA_JUDGE_PROFILE=.*$", line, text, count=1, flags=re.M)
-else:
-    text = text.rstrip("\n") + "\n" + line + "\n"
+def setkey(s, key, value):
+    line = "%s=%s" % (key, value)
+    if re.search(rf"^{re.escape(key)}=.*$", s, re.M):
+        return re.sub(rf"^{re.escape(key)}=.*$", line, s, count=1, flags=re.M)
+    return s.rstrip("\n") + "\n" + line + "\n"
+text = setkey(text, "ORCHESTRA_JUDGE_BACKEND", backend)
+text = setkey(text, "ORCHESTRA_JUDGE_PROFILE", profile)
+text = setkey(text, "ORCHESTRA_JUDGE_MODEL", model)
 mode = os.stat(path).st_mode & 0o777
 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".config.env.")
 os.write(fd, text.encode()); os.close(fd); os.chmod(tmp, mode); os.replace(tmp, path)
 PY
-  printf 'judge profile: %s -> %s\n' "$name" "$newmodel"
-  if [ "$newmodel" = "${ORCHESTRA_MODEL:-}" ]; then
+  printf 'judge: %s (%s: %s)\n' "$want" "$newbackend" "$newmodel"
+  if [ "$newbackend" = pi ] && [ "$newmodel" = "${ORCHESTRA_MODEL:-}" ]; then
     printf 'note: %s is the worker model too; the judge is not independent\n' "$newmodel"
   fi
 }
@@ -2229,25 +2255,86 @@ judge_profile() {
     printf '%s' "${ORCHESTRA_MODEL:-}" )
 }
 
-# cmd_judge: an independent model reviews a finished run, read-only, on a different profile. It is advisory: the
-# proof gate and the human decision stay authoritative. The judge runs on the host (like doctor --probe), so it uses
-# the host's provider auth and never the worker's key.
+# judge_name_for_model <model>: the short picker name for an agy model.
+judge_name_for_model() {
+  case "$1" in
+    claude*) printf 'claude' ;;
+    gemini*) printf 'gemini' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# judge_verdict <answer-file> <out-json> <name> <backend/model>: parse the reviewer's answer, write judge.json, print.
+# A judge usually returns one JSON object, but a model can stop one brace short (seen with glm-5.3): try the object as
+# written, then with up to three missing closing braces appended.
+judge_verdict() {
+  python3 -I - "$1" "$2" "$3" "$4" <<'PY'
+import json, sys
+answer_path, out_path, name, label = sys.argv[1:]
+text = open(answer_path, errors="replace").read()
+verdict = None
+start = text.find("{")
+if start >= 0:
+    body = text[start:]
+    for extra in ("", "}", "}}", "}}}"):
+        try:
+            candidate = json.loads(body + extra)
+        except ValueError:
+            continue
+        if isinstance(candidate, dict) and "verdict" in candidate:
+            verdict = candidate
+            break
+record = {
+    "name": name,
+    "backend": label,
+    "verdict": (verdict or {}).get("verdict", "unknown"),
+    "blocking": (verdict or {}).get("blocking", []),
+    "findings": (verdict or {}).get("findings", []),
+    "raw": text[-20000:],
+}
+with open(out_path, "w") as f:
+    json.dump(record, f, indent=1)
+print("judge: %s (%s)" % (record["verdict"], label))
+for item in record["blocking"][:10]:
+    print("  BLOCKING  %s" % item)
+for item in record["findings"][:10]:
+    print("  finding   %s" % item)
+if record["verdict"] == "unknown":
+    print("  (no JSON verdict; raw answer in %s)" % out_path)
+PY
+}
+
+# cmd_judge: an independent model reviews a finished run, read-only, on another profile or through agy. It is
+# advisory: the proof gate and the human decision stay authoritative. pi and agy both run on the host, so they use
+# the host's auth and never the worker's key; agy runs in an empty temp directory with the diff in the prompt.
 cmd_judge() {
   local here=$1; shift
-  local task="" wt="" profile="" dry=0 json=0
+  local task="" wt="" profile="" backend="" model="" dry=0 json=0
   while [ $# -gt 0 ]; do case "$1" in
     --profile) profile=${2:?}; shift 2 ;;
+    --backend) backend=${2:?}; shift 2 ;;
+    --model) model=${2:?}; shift 2 ;;
     --worktree) wt=${2:?}; shift 2 ;;
     --dry-run) dry=1; shift ;;
     --json) json=1; shift ;;
     -*) die "unknown option $1" ;;
     *) [ -z "$task" ] || die "one task id only"; task=$1; shift ;;
   esac; done
-  [ -n "$task" ] || die "usage: orchestra-worker judge <task-id> [--profile <name>] [--worktree <dir>] [--dry-run] [--json]"
+  [ -n "$task" ] || die "usage: orchestra-worker judge <task-id> [--profile <name>|--backend agy --model <m>] [--worktree <dir>] [--dry-run] [--json]"
   local repo state; task_setup "$task" "$wt"
-  profile=${profile:-${ORCHESTRA_JUDGE_PROFILE:-frontier}}
-  local model; model=$(judge_profile "$profile" "$repo")
-  [ -n "$model" ] || die "judge profile '$profile' is not defined in the config, or set ORCHESTRA_JUDGE_PROFILE"
+  backend=${backend:-${ORCHESTRA_JUDGE_BACKEND:-pi}}
+  local name
+  case "$backend" in
+    pi)
+      profile=${profile:-${ORCHESTRA_JUDGE_PROFILE:-frontier}}
+      model=$(judge_profile "$profile" "$repo")
+      [ -n "$model" ] || die "judge profile '$profile' is not defined in the config, or set ORCHESTRA_JUDGE_PROFILE"
+      name=$profile ;;
+    agy)
+      model=${model:-${ORCHESTRA_JUDGE_MODEL:-gemini-4-neon}}
+      name=$(judge_name_for_model "$model") ;;
+    *) die "unknown judge backend '$backend' (pi | agy)" ;;
+  esac
 
   local spec report diff f
   spec=$(spec_file "$wt" "$task")
@@ -2266,26 +2353,43 @@ cmd_judge() {
   prompt+=$'\n\n## Diff\n'; prompt+=$diff
 
   if [ "$dry" = 1 ]; then
-    printf 'judge: %s (profile %s)\n' "$model" "$profile"
+    printf 'judge: %s (%s: %s)\n' "$name" "$backend" "$model"
     printf 'prompt: %d bytes (diff %d, cap %d)\n' "${#prompt}" "${#diff}" "$cap"
     return 0
   fi
 
-  local out rc=0
-  out=$(cd "$wt" && timeout "${ORCHESTRA_JUDGE_TIMEOUT:-300}" \
-        pi -p --mode json --model "$model" --models "$model" --thinking high \
-        --no-mcp --no-extensions --no-skills --no-prompt-templates --no-approve \
-        --tools read,grep,find,ls "$prompt" 2>"$state/judge.err") || rc=$?
-  if [ "$rc" != 0 ] && [ -z "$out" ]; then
-    die "judge failed (exit $rc): $(tail -1 "$state/judge.err" 2>/dev/null)"
-  fi
-  printf '%s' "$out" > "$state/judge.events.jsonl"
-  python3 -I - "$state/judge.events.jsonl" "$state/judge.json" "$model" "$profile" <<'PY'
-import json, re, sys
-raw_path, path, model, profile = sys.argv[1:]
-raw = open(raw_path, errors="replace").read()
+  local rc=0 out
+  if [ "$backend" = agy ]; then
+    local agy; agy=$(command -v "${ORCHESTRA_AGY_BIN:-agy}") || die "agy is not on PATH (set ORCHESTRA_AGY_BIN)"
+    local tmpd; tmpd=$(mktemp -d)
+    out=$(cd "$tmpd" && timeout "${ORCHESTRA_JUDGE_TIMEOUT:-300}" "$agy" -p "$prompt" \
+          --output-format json --mode plan --model "$model" --effort "${ORCHESTRA_JUDGE_EFFORT:-medium}" \
+          2>"$state/judge.err") || rc=$?
+    rm -rf "$tmpd"
+    printf '%s' "$out" > "$state/judge.backend.json"
+    [ "$rc" = 0 ] || die "judge (agy) failed (exit $rc): $(tail -1 "$state/judge.err" 2>/dev/null)"
+    python3 -I - "$state/judge.backend.json" "$state/judge.answer.txt" <<'PY' || die "judge (agy) returned no answer: $(tail -1 "$state/judge.err" 2>/dev/null)"
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception as e:
+    sys.stderr.write("unreadable agy output: %s\n" % e); raise SystemExit(2)
+if d.get("status") != "SUCCESS":
+    sys.stderr.write("agy status %s: %s\n" % (d.get("status"), d.get("error", ""))); raise SystemExit(2)
+open(sys.argv[2], "w").write(d.get("response", ""))
+PY
+  else
+    out=$(cd "$wt" && timeout "${ORCHESTRA_JUDGE_TIMEOUT:-300}" \
+          pi -p --mode json --model "$model" --models "$model" --thinking high \
+          --no-mcp --no-extensions --no-skills --no-prompt-templates --no-approve \
+          --tools read,grep,find,ls "$prompt" 2>"$state/judge.err") || rc=$?
+    printf '%s' "$out" > "$state/judge.events.jsonl"
+    [ "$rc" = 0 ] || [ -n "$out" ] || die "judge (pi) failed (exit $rc): $(tail -1 "$state/judge.err" 2>/dev/null)"
+    python3 -I - "$state/judge.events.jsonl" "$state/judge.answer.txt" <<'PY'
+import json, sys
+raw_path, out_path = sys.argv[1:]
 text = ""
-for line in raw.splitlines():
+for line in open(raw_path, errors="replace"):
     try:
         event = json.loads(line)
     except ValueError:
@@ -2299,38 +2403,11 @@ for line in raw.splitlines():
             parts = [x.get("text", "") for x in content if isinstance(x, dict) and x.get("type") == "text"]
             if parts:
                 text = "\n".join(parts)
-# A judge usually returns one JSON object, but a model can stop one brace short (seen with glm-5.3: valid content,
-# no final `}`). Try the object as written, then with up to three missing closing braces appended.
-verdict = None
-start = text.find("{")
-if start >= 0:
-    body = text[start:]
-    for extra in ("", "}", "}}", "}}}"):
-        try:
-            candidate = json.loads(body + extra)
-        except ValueError:
-            continue
-        if isinstance(candidate, dict) and "verdict" in candidate:
-            verdict = candidate
-            break
-record = {
-    "model": model,
-    "profile": profile,
-    "verdict": (verdict or {}).get("verdict", "unknown"),
-    "blocking": (verdict or {}).get("blocking", []),
-    "findings": (verdict or {}).get("findings", []),
-    "raw": text[-20000:],
-}
-with open(path, "w") as f:
-    json.dump(record, f, indent=1)
-print("judge: %s (%s, profile %s)" % (record["verdict"], model, profile))
-for item in record["blocking"][:10]:
-    print("  BLOCKING  %s" % item)
-for item in record["findings"][:10]:
-    print("  finding   %s" % item)
-if record["verdict"] == "unknown":
-    print("  (no JSON verdict; raw answer in %s)" % path)
+open(out_path, "w").write(text)
 PY
+  fi
+  [ -s "$state/judge.answer.txt" ] || die "judge ($backend) returned no answer; see $state/judge.err"
+  judge_verdict "$state/judge.answer.txt" "$state/judge.json" "$name" "$backend: $model"
   [ "$json" = 0 ] || cat "$state/judge.json"
 }
 
