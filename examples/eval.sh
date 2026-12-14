@@ -19,16 +19,28 @@ shift
 profiles=("$@")
 [ ${#profiles[@]} -gt 0 ] || profiles=(deepseek frontier xtx)
 runs=${EVAL_RUNS:-1}
+# A suite is *.md files with at least one section heading, minus the README. A README in the suite directory is
+# documentation, not a task; without this it is run as a spec and fails with exit 4.
+shopt -s nullglob
+specs=()
+for spec in "$suite"/*.md; do
+  case "$(basename "$spec")" in README*|readme*|INDEX*|index*) continue ;; esac
+  grep -q '^## ' "$spec" || continue
+  specs+=("$spec")
+done
+shopt -u nullglob
+[ ${#specs[@]} -gt 0 ] || { echo "eval: no task specs in $suite (need *.md with a ## heading, README skipped)" >&2; exit 2; }
+if [ "${EVAL_LIST:-0}" = 1 ]; then
+  printf '%s\n' "${specs[@]}"
+  exit 0
+fi
+
 repo=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "eval: run inside a git repository" >&2; exit 2; }
 worker="$repo/bin/orchestra-worker"
 [ -x "$worker" ] || worker=$(command -v orchestra-worker) || { echo "eval: cannot find the worker binary on PATH" >&2; exit 2; }
 base="$(dirname "$repo")/$(basename "$repo")-worktrees"
 out=${EVAL_OUT:-$repo/.orchestra/evals/$(date -u +%Y%m%dT%H%M%SZ).jsonl}
 mkdir -p "$(dirname "$out")"
-shopt -s nullglob
-specs=("$suite"/*.md)
-shopt -u nullglob
-[ ${#specs[@]} -gt 0 ] || { echo "eval: no *.md specs in $suite" >&2; exit 2; }
 
 printf '%-10s %-24s %-3s %-44s %5s %7s %8s %8s %8s\n' profile spec run model exit secs input output cost
 

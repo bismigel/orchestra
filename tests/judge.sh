@@ -50,5 +50,23 @@ out=$("$W" judge T01 --profile nope --dry-run 2>&1); rc=$?
 [ "$rc" = 2 ] && grep -q "judge profile 'nope' is not defined" <<<"$out" && ok "an unknown judge profile is refused" \
   || bad "unknown profile rc $rc: $out"
 
+# A stub pi: exercise the post-call path (parse the verdict, write judge.json) without a model. This is the path
+# that failed once with "Argument list too long" when the whole event stream was passed to python3 as argv.
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/pi" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\"verdict\":\"block\",\"blocking\":[\"hello.txt is not tested\"],\"findings\":[\"minor\"]}"}]}}'
+STUB
+chmod +x "$TMP/bin/pi"
+out=$(PATH="$TMP/bin:$PATH" ORCHESTRA_JUDGE_TIMEOUT=5 "$W" judge T01 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q "judge: block" <<<"$out" && grep -q "BLOCKING  hello.txt is not tested" <<<"$out" \
+  && ok "judge parses a verdict and writes it" || bad "judge stub rc $rc: $out"
+python3 -I - "$WT/.orchestra/judge.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["verdict"] == "block" and d["blocking"] == ["hello.txt is not tested"], d
+PY
+[ $? = 0 ] && ok "judge.json carries the verdict" || bad "judge.json wrong"
+
 printf 'judge: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

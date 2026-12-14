@@ -1,6 +1,6 @@
 # A starter eval suite
 
-Each `*.md` here is one task spec. `examples/eval.sh` runs every spec under every profile and records one JSONL row
+Each `*.md` with a `##` heading is one task spec (this README is skipped). `examples/eval.sh` runs every spec under every profile and records one JSONL row
 per run, so the suite can answer "did this model/lane change make us worse?" rather than "did this one run work?".
 
 ```sh
