@@ -113,6 +113,21 @@ If the estate's collector already fans out to VictoriaTraces and Langfuse, point
 collector instead of running one of these; the worker only needs one OTLP base URL. The estate collector chooses by
 `service.name`: `orchestra-worker` goes to both stores, everything else stays in VictoriaTraces.
 
+## What Langfuse shows, and the one gap
+
+Confirmed on the estate's Langfuse 3.174.0 for a traced run: 12 GENERATION, 13 SPAN and 17 TOOL observations from one
+`orchestra-worker` trace; the generations carry input/output/cache/reasoning token details. The estate collector
+maps only what it recognises, so a run that sent 100 spans can land as ~40 observations; VictoriaTraces keeps every
+span, so nothing is lost.
+
+The gap is **cost**: Langfuse prices a generation from its model table, and a local model such as `local-xtx` is not
+in it, so every generation shows `totalCost: 0`. That is fixed on the Langfuse/collector side (register a price, or
+send `langfuse.observation.cost_details`), not by changing the worker. Do not mistake a zero cost for a free model in
+the dashboard.
+
+Keep **`service.name=orchestra-worker`** stable: the estate collector's fan-out keys on it. Renaming it silently
+stops the Langfuse half while VictoriaTraces keeps working.
+
 ## Notes
 
 - **Metadata only by default** (`includePayloads: false`): model, tokens, cost, timing, tool names — not prompts or
