@@ -243,6 +243,7 @@ carefully — `orchestra-plan` front-loads the decisions, and specs that leave n
 | `orchestra-worker stop <id>` / `orchestra-worker stop --all` | SIGTERM a running worker; the card still prints and the claim is released |
 | `orchestra-worker review <id>` | one-screen digest of a finished run (`--json`) |
 | `orchestra-worker judge <id> [--profile <name>]` | an independent read-only model reviews the spec, report and diff (`--json`, `--dry-run`); advisory, not a gate |
+| `orchestra-worker judgemodel [name]` | show or set the judge profile (in pi: `/judgemodel`); warns when it is the worker model too |
 | `orchestra-worker diff <id>` | the review diff, generated files in the stat only (`--rendered` for `ORCHESTRA_RENDER_CMD`) |
 | `orchestra-worker prove <id>` | the gate and the spec's `proof:` lines, bound to the exact code |
 | `orchestra-worker land <id>` | rebase, squash, prove, push with `Proof:` trailers (`--pr` for protected branches) |

@@ -78,6 +78,27 @@ function traceInfo(cwd) {
   });
 }
 
+function judgeInfo(cwd) {
+  return new Promise((resolve) => {
+    execFile(BIN, ["judgemodel", "--json"], { cwd, timeout: 5000 }, (err, stdout) => {
+      if (err) return resolve(null);
+      try {
+        resolve(JSON.parse(String(stdout)));
+      } catch {
+        resolve(null);
+      }
+    });
+  });
+}
+
+function judgeSwitch(cwd, name) {
+  return new Promise((resolve) => {
+    execFile(BIN, ["judgemodel", name], { cwd, timeout: 5000 }, (err, stdout, stderr) => {
+      resolve(err ? `could not switch: ${String(stderr || err.message).trim()}` : String(stdout).trim());
+    });
+  });
+}
+
 function traceSwitch(cwd, name) {
   return new Promise((resolve) => {
     execFile(BIN, ["trace", name], { cwd, timeout: 5000 }, (err, stdout, stderr) => {
@@ -278,6 +299,55 @@ export default function (pi) {
           ? "\nORCHESTRA_TRACE_EXT is empty: set it in ~/.config/orchestra/config.env, or nothing will be sent."
           : "";
       ctx.ui.notify(out + note + "\n(runs already started keep what they started with)", "info");
+    },
+  });
+
+  // /judgemodel: the independent reviewer's model profile, picked like /workermodel. The judge should be a different
+  // family from the worker; the picker marks the worker model so choosing it by accident is visible.
+  pi.registerCommand("judgemodel", {
+    description: "Pick the independent judge model profile (or /judgemodel <name>)",
+    getArgumentCompletions: async (prefix) => {
+      const data = await profileList(process.cwd());
+      if (!data || !Array.isArray(data.profiles)) return null;
+      const items = data.profiles.map((p) => ({ value: p.name, label: `${p.name} \u2014 ${p.model}` }));
+      const hits = items.filter((i) => i.value.startsWith(String(prefix || "")));
+      return hits.length ? hits : null;
+    },
+    handler: async (args, ctx) => {
+      const cwd = process.cwd();
+      const want = String(args || "").trim();
+      const info = await judgeInfo(cwd);
+      const data = await profileList(cwd);
+      if (!info || !data || !Array.isArray(data.profiles))
+        return ctx.ui.notify("could not read judge profiles (orchestra-worker judgemodel --json)", "error");
+
+      if (want) {
+        if (!data.profiles.some((p) => p.name === want))
+          return ctx.ui.notify(
+            `no profile '${want}' — have: ${data.profiles.map((p) => p.name).join(", ")}`,
+            "error",
+          );
+        return ctx.ui.notify(await judgeSwitch(cwd, want), "info");
+      }
+
+      const line = (p) =>
+        `${p.name === info.profile ? "\u25cf" : " "} ${String(p.name).padEnd(12)} ${p.model}${p.model === info.worker_model ? "  (worker model)" : ""}`;
+      if (!ctx.hasUI) {
+        for (const p of data.profiles) ctx.ui.notify(line(p), "info");
+        return;
+      }
+      const labels = data.profiles.map(line);
+      const picked = await ctx.ui.select(`Judge model — current: ${info.profile || "none"}`, labels);
+      if (!picked) return;
+      const chosen = data.profiles[labels.indexOf(picked)];
+      if (!chosen) return;
+      if (chosen.name === info.profile) return ctx.ui.notify(`${chosen.name} is already the judge`, "info");
+      const out = await judgeSwitch(cwd, chosen.name);
+      const note =
+        chosen.model === info.worker_model
+          ? "\nwarning: that is the worker model too; the judge is not independent"
+          : "";
+      ctx.ui.notify(out + note, "info");
     },
   });
 

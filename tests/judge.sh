@@ -18,8 +18,9 @@ ORCHESTRA_MODEL_PROFILE=${ORCHESTRA_MODEL_PROFILE:-plain}
 case "$ORCHESTRA_MODEL_PROFILE" in
 plain)    ORCHESTRA_MODEL=fake/worker-1 ;;
 frontier) ORCHESTRA_MODEL=fake/judge ;;
+glm)      ORCHESTRA_MODEL=fake/glm ;;
 esac
-ORCHESTRA_ALLOWED_MODELS=fake/worker-1,fake/judge
+ORCHESTRA_ALLOWED_MODELS=fake/worker-1,fake/judge,fake/glm
 CONF
 
 REPO="$TMP/repo"; git init -q -b main "$REPO"
@@ -67,6 +68,22 @@ d = json.load(open(sys.argv[1]))
 assert d["verdict"] == "block" and d["blocking"] == ["hello.txt is not tested"], d
 PY
 [ $? = 0 ] && ok "judge.json carries the verdict" || bad "judge.json wrong"
+
+# judgemodel: show, switch and validate the judge profile in the user config.
+out=$("$W" judgemodel 2>&1)
+grep -q "judge profile: frontier -> fake/judge" <<<"$out" && ok "judgemodel shows the current judge" || bad "judgemodel: $out"
+out=$("$W" judgemodel glm 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q "judge profile: glm -> fake/glm" <<<"$out" && grep -qx 'ORCHESTRA_JUDGE_PROFILE=glm' "$XDG_CONFIG_HOME/orchestra/config.env" \
+  && ok "judgemodel switches and writes the config" || bad "judgemodel glm rc $rc: $out"
+out=$("$W" judgemodel --json 2>&1)
+python3 -I - "$out" <<'PY' && ok "judgemodel --json names the model and the worker model" || bad "judgemodel --json: $out"
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["profile"] == "glm" and d["model"] == "fake/glm" and d["worker_model"] == "fake/worker-1", d
+PY
+out=$("$W" judgemodel nope 2>&1); rc=$?
+[ "$rc" = 2 ] && grep -q "unknown model profile 'nope'" <<<"$out" && ok "judgemodel refuses an unknown profile" \
+  || bad "judgemodel nope rc $rc: $out"
 
 printf 'judge: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]
