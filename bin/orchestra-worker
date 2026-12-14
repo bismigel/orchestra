@@ -117,6 +117,8 @@ load_config() {
   # The orchestra/auto router was removed in 0.8: a leftover setting is a clear error, not a silent no-op.
   [ -z "${ORCHESTRA_ROUTER_EXT:-}" ] || die "ORCHESTRA_ROUTER_EXT was removed (0.8): unset it and set ORCHESTRA_MODEL to a real model, e.g. deepseek/deepseek-flash with ORCHESTRA_THINKING=low"
   ORCHESTRA_THINKING=${ORCHESTRA_THINKING:-low}
+  ORCHESTRA_THINKING_RETRY=${ORCHESTRA_THINKING_RETRY:-}      # set on the one retry with thinking off
+  ORCHESTRA_THINKING_FROM=${ORCHESTRA_THINKING_FROM:-}        # the thinking value the provider rejected
   ORCHESTRA_TIMEOUT=${ORCHESTRA_TIMEOUT:-45m}
   # Fallback: one retry on another model profile when a run ends in a way another model could fix.
   ORCHESTRA_FALLBACK_PROFILE=${ORCHESTRA_FALLBACK_PROFILE:-}          # empty: never fall back
@@ -412,7 +414,7 @@ print(t)' "$tpl")
     [ -n "$key" ] || die "no API key: set ORCHESTRA_KEY_CMD or export $ORCHESTRA_KEY_ENV"
   fi
 
-  log "task $task run $n: harness $ORCHESTRA_HARNESS, model $ORCHESTRA_MODEL, profile $ORCHESTRA_PROFILE, thinking $ORCHESTRA_THINKING, timeout $ORCHESTRA_TIMEOUT${ORCHESTRA_MAX_COST:+, max cost \$$ORCHESTRA_MAX_COST}${ORCHESTRA_MAX_CALLS:+, max calls $ORCHESTRA_MAX_CALLS}${ORCHESTRA_FALLBACK_FROM:+ (fallback from $ORCHESTRA_FALLBACK_FROM after exit ${ORCHESTRA_FALLBACK_EXIT:-?})}${ORCHESTRA_ESCALATE_FROM:+ (escalated from $ORCHESTRA_ESCALATE_FROM after exit ${ORCHESTRA_ESCALATE_EXIT:-?})}"
+  log "task $task run $n: harness $ORCHESTRA_HARNESS, model $ORCHESTRA_MODEL, profile $ORCHESTRA_PROFILE, thinking $ORCHESTRA_THINKING${ORCHESTRA_THINKING_FROM:+ (thinking retry: was $ORCHESTRA_THINKING_FROM)}, timeout $ORCHESTRA_TIMEOUT${ORCHESTRA_MAX_COST:+, max cost \$$ORCHESTRA_MAX_COST}${ORCHESTRA_MAX_CALLS:+, max calls $ORCHESTRA_MAX_CALLS}${ORCHESTRA_FALLBACK_FROM:+ (fallback from $ORCHESTRA_FALLBACK_FROM after exit ${ORCHESTRA_FALLBACK_EXIT:-?})}${ORCHESTRA_ESCALATE_FROM:+ (escalated from $ORCHESTRA_ESCALATE_FROM after exit ${ORCHESTRA_ESCALATE_EXIT:-?})}"
   local progress; progress=$(progress_script "$harness_file")
   check_budget_setup "$progress"
   check_calls_setup "$progress"
@@ -1191,8 +1193,26 @@ resolve_lane() {
 # exec replaces this process, so the EXIT trap that normally releases it never runs.
 run_or_scout() {
   local cmd=$1 here=$2; shift 2
-  local rc=0 fb es from
+  local rc=0 fb es from tf ev
   "cmd_$cmd" "$here" "$@" || rc=$?
+  # Issue #85: a backend whose chat template hardcodes enable_thinking=false rejects pi's reasoning_effort with an HTTP
+  # 400 at the very first turn. Retry once with thinking off, and only for that exact error; the retry is visible in
+  # both the run log and the card. A 400 about anything else keeps its normal path.
+  if [ "$cmd" = run ] && [ "$rc" = 4 ] && [ "${ORCHESTRA_THINKING:-low}" != off ] \
+     && [ -z "${ORCHESTRA_THINKING_RETRY:-}" ] && [ -n "${ORCHESTRA_LAST_STATE:-}" ]; then
+    ev=$(ls "$ORCHESTRA_LAST_STATE"/runs/run-*.jsonl 2>/dev/null | sort -V | tail -1)
+    if [ -n "$ev" ]; then
+      tf=$(first_turn_error "$ev")
+      case "$tf" in
+        *$'\t'1$'\t'*)
+          log "retry: the provider rejected thinking=${ORCHESTRA_THINKING:-low} at the first turn (HTTP 400); retrying with thinking off"
+          rm -f "$ORCHESTRA_LAST_STATE/run.json"
+          exec env ORCHESTRA_THINKING=off ORCHESTRA_THINKING_RETRY=1 ORCHESTRA_THINKING_FROM="${ORCHESTRA_THINKING:-low}" \
+            "$here/bin/orchestra-worker" "$cmd" "$@"
+          ;;
+      esac
+    fi
+  fi
   es=$(escalate_profile "$rc" "$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")")
   if [ -n "$es" ]; then
     from=${ORCHESTRA_MODEL_PROFILE:-direct}
@@ -1445,12 +1465,26 @@ card_fallback() {
 
 # print_summary <task> <state> <run> <exit|-> [secs]: the card printed when a run ends (and by `summary`).
 # Blocking questions come first: they are what the orchestrator has to act on.
+# first_turn_error <events>: the provider error for a run that died before any tool ran, as
+# <status><TAB><conflict 1|0><TAB><message>; empty when the run did run a turn or reported no assistant error.
+first_turn_error() {
+  [ -f "$1" ] || return 0
+  python3 -I "$ORCHESTRA_HERE/lib/provider_error.py" "$1" 2>/dev/null || true
+}
+
 print_summary() {
   local task=$1 state=$2 n=$3 rc=$4 secs=${5:-}
   python3 -I - "$task" "$state" "$n" "$rc" "$secs" \
-    "$(card_model "$state/runs/run-$n.jsonl")" "$(card_fallback ", this attempt on run $n")" <<'PY' >&2
+    "$(card_model "$state/runs/run-$n.jsonl")" "$(card_fallback ", this attempt on run $n")" \
+    "$(first_turn_error "$state/runs/run-$n.jsonl")" "${ORCHESTRA_THINKING_FROM:-}" <<'PY' >&2
 import json, os, sys, glob
-task, state, n, rc, secs, model, fallback = sys.argv[1:]
+task, state, n, rc, secs, model, fallback, fterr, thfrom = sys.argv[1:10]
+fstatus, fconflict, fmsg = "", False, ""
+if fterr:
+    parts = fterr.split("\t", 2)
+    fstatus = parts[0] if parts else ""
+    fconflict = len(parts) > 1 and parts[1] == "1"
+    fmsg = parts[2] if len(parts) > 2 else fterr
 model = model or "?"
 def load(p):
     try: return json.load(open(p))
@@ -1476,6 +1510,8 @@ if secs:
     m, s_ = divmod(int(secs), 60); took = f" · {m}m{s_:02d}s" if m else f" · {s_}s"
 print(f"── {task} · run {n} exit {rc}{' (' + meaning + ')' if meaning else ''}{took}"
       f" · {model} · {run.get('responses', 0)} responses · ${run.get('cost', 0):.4f} (task total: ${total:.4f})")
+if thfrom:
+    print(f"   retry     thinking off (was {thfrom}): the first attempt was rejected by the provider")
 if rep:
     blocking = rep.get("open_questions") or []
     assumed = rep.get("assumptions") or []
@@ -1499,15 +1535,28 @@ if rep:
         print(f"   truncated {run['truncations']} turn(s) hit the output limit: work in them was lost."
               " Prefer a smaller task or a different approach over another round of the same")
 else:
-    # No report: say what the log does know, and which case this is. A run that exited is not a run that died.
+    # No report: say what the log does know, and which case this is. A provider error at the first turn is not a
+    # finished run with no report; it is a worker that never ran, and the provider's message is the truth the old card
+    # hid in run-N.jsonl.
     res = load(f"{state}/runs/run-{n}.result.json")
     if res.get("report_missing"):
-        print(f"   NO REPORT the run exited without writing one - finished, not died."
-              f" {res.get('tool_calls', 0)} tool calls, {len(res.get('files_touched') or [])} file(s) touched,"
-              f" {res.get('compactions', 0)} compactions")
-        if res.get("last_action"): print(f"   last      {res['last_action']}")
-        print(f"   recover   the work is in the worktree; read .orchestra/checklist.md for what is left,"
-              f" then re-run with --feedback")
+        if fterr:
+            label = f"provider {fstatus}" if fstatus else "provider error"
+            print(f"   NO REPORT   {label}: {fmsg[:200]}")
+            calls = res.get("tool_calls", 0) or 0
+            if calls == 0:
+                print(f"   died      before the first turn: {label} - the worker never ran")
+            else:
+                print(f"   partial   {calls} tool call(s) before the error")
+            if fconflict:
+                print("   retry     with thinking off (the provider rejects the current thinking setting)")
+        else:
+            print(f"   NO REPORT the run exited without writing one - finished, not died."
+                  f" {res.get('tool_calls', 0)} tool calls, {len(res.get('files_touched') or [])} file(s) touched,"
+                  f" {res.get('compactions', 0)} compactions")
+            if res.get("last_action"): print(f"   last      {res['last_action']}")
+            print(f"   recover   the work is in the worktree; read .orchestra/checklist.md for what is left,"
+                  f" then re-run with --feedback")
     else:
         print("   NO REPORT read the run's .err file")
 eg = f"{state}/runs/run-{n}.egress.log"
