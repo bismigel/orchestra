@@ -39,7 +39,8 @@ port you pick — the worker posts to it and the collector owns the credentials.
 
 **The estate path is `estate`.** The host forwarder (`collector-estate.yaml`) posts to the estate OTel collector on
 the LAN with the ingestion token; the estate collector fans out to VictoriaTraces and Langfuse (or whichever of the
-two the owner keeps — the worker does not care). Two details:
+two the owner keeps — the worker does not care). `run-estate-forwarder.sh` reads the token from BWS and starts it, so
+a restart is one command (and a user service can exec it). Two details:
 
 - the estate's inbound auth is **HTTP Basic** (`orchestra:<token>`), not Bearer — the collector validates with its
   `basicauth` extension; `OTEL_AUTH_HEADER` carries the whole header, so it is still one env var;
@@ -70,7 +71,7 @@ pointing the worker at the LAN collector.
    LANGFUSE_HOST=http://langfuse.lan \
    LANGFUSE_PROJECT_ID=<project id> \
    LANGFUSE_AUTH_HEADER="Bearer $SK" \
-   nix run nixpkgs#otelcol-contrib -- --config examples/tracing/collector.yaml
+   nix run nixpkgs#opentelemetry-collector-contrib -- --config examples/tracing/collector.yaml
    ```
 
    `LANGFUSE_HOST` has no trailing slash. The exporter appends `/v1/traces` to `/api/public/otel`.

@@ -4,7 +4,7 @@
 #
 #   OTEL_AUTH_HEADER="Basic $(printf '%s' 'orchestra:<otel-ingest-token from BWS>' | base64 -w0)" \
 #   ESTATE_OTLP_BASE=http://192.168.10.87:<authed-port> \
-#   nix run nixpkgs#otelcol-contrib -- --config examples/tracing/collector-estate.yaml
+#   nix run nixpkgs#opentelemetry-collector-contrib -- --config examples/tracing/collector-estate.yaml
 #
 # The estate collector validates inbound credentials with the basicauth extension (htpasswd), so the header is HTTP
 # Basic with username `orchestra` and the token as password — NOT Bearer. OTEL_AUTH_HEADER is NOT the Langfuse secret:
