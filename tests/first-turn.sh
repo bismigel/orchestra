@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# first-turn: the pure retry decision for #85. A provider HTTP 400 that names enable_thinking/reasoning_effort at
-# the first turn is the only thing that may retry with thinking off; a tool run, a 500 or an unrelated 400 may not.
+# first-turn: the pure retry decision for #85. A provider 400 OR 500 that names enable_thinking/reasoning_effort at
+# the first turn is the only thing that may retry with thinking off; a tool run, an unrelated 400 and a 5xx that does
+# not name the setting may not. The 500 half is the A4500 lane, which forces enable_thinking=false and raises inside
+# its chat template (measured 2026-12-15).
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
@@ -38,8 +40,18 @@ json.dump({"type": "message_end", "message": {"role": "assistant", "stopReason":
            "errorMessage": "500 Internal Server Error: " + sys.argv[2]}}, open(sys.argv[1], "w"))
 PY
 out=$(classify "$TMP/five.jsonl")
-[ "$(fields "$out" 1)" = 500 ] && [ "$(fields "$out" 2)" = 0 ] && ok "a 500 with the same words does not retry" \
-  || bad "500 classified as conflict: $out"
+[ "$(fields "$out" 1)" = 500 ] && [ "$(fields "$out" 2)" = 1 ] \
+  && ok "a 500 naming the thinking conflict retries (a lane that forces enable_thinking=false)" \
+  || bad "500 thinking conflict not classified: $out"
+
+python3 -I - "$TMP/five-other.jsonl" <<'PY'
+import json, sys
+json.dump({"type": "message_end", "message": {"role": "assistant", "stopReason": "error",
+           "errorMessage": "500 Internal Server Error: CUDA error: out of memory"}}, open(sys.argv[1], "w"))
+PY
+out=$(classify "$TMP/five-other.jsonl")
+[ "$(fields "$out" 1)" = 500 ] && [ "$(fields "$out" 2)" = 0 ] && ok "an unrelated 500 does not retry" \
+  || bad "unrelated 500 classified as conflict: $out"
 
 python3 -I - "$TMP/tool.jsonl" "$msg" <<'PY'
 import json, sys
