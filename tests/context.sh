@@ -249,8 +249,16 @@ SPEC
   fi
   out=$(cd "$IREPO" && ORCHESTRA_BOARD=off "$W" run R2 --spec docs/work/tasks/R2-context.md --skip-lint 2>&1); rc=$?
   check_rc 0 "run with ORCHESTRA_BOARD=off exits 0" "$rc"
-  [ ! -e "$TMP/irepo-worktrees/R2/.orchestra/context.md" ] && ok "ORCHESTRA_BOARD=off writes no context file" \
-    || bad "ORCHESTRA_BOARD=off still wrote .orchestra/context.md"
+  # board=off writes no BUNDLE, but the file must still exist: the prompt tells the worker to read it, and a missing
+  # file costs a tool call and an ENOENT (58 of them across 63 traces on 2026-12-15).
+  if [ -f "$TMP/irepo-worktrees/R2/.orchestra/context.md" ]; then
+    file_has "$TMP/irepo-worktrees/R2/.orchestra/context.md" "There is no bundle for this task" \
+      "ORCHESTRA_BOARD=off writes a stub the worker can act on"
+    file_lacks "$TMP/irepo-worktrees/R2/.orchestra/context.md" "Integration hard rule" \
+      "ORCHESTRA_BOARD=off writes the stub only, not a leaked bundle"
+  else
+    bad "ORCHESTRA_BOARD=off wrote no .orchestra/context.md at all (the prompt tells the worker to read it)"
+  fi
 
   # 7. scout materializes /home/worker/context.md (state/home/context.md on the host).
   out=$(cd "$IREPO" && ORCHESTRA_HARNESS="$SCOUT_H" "$W" scout S1 --spec docs/work/tasks/S1-context.md 2>&1); rc=$?

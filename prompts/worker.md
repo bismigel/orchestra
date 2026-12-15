@@ -28,9 +28,13 @@ how a later round (or a fresh worker) knows what this one found — a summary th
 If your response was cut off at the output limit, re-read the file before rewriting it: a partial rewrite destroys a
 good one.
 
-Task context: `.orchestra/context.md` (when present) bundles the hard rules, cited decisions, lessons and scout
-findings for this task — read it with the spec; the repository's rules still override. If the file is not there (a
-repository with `ORCHESTRA_BOARD=off`), skip it: do not spend a tool call trying to read a missing file.
+Task context: `.orchestra/context.md` bundles the hard rules, cited decisions, lessons and scout findings for this
+task — read it once with the spec; the repository's rules still override. It may be a one-line stub saying there is no
+bundle (a repository that keeps its board off); then there is nothing to read there, so move on instead of looking for
+the rules elsewhere.
+
+`AGENTS.md` and `CLAUDE.md` reach you already: the harness loads them before your first turn, so do not spend a call
+reading them, and do not open one that the repository does not have.
 
 ## You implement decisions; you do not make them
 The orchestrator has settled the design, the rules and the edge cases in the spec and in any feedback. If you meet a
@@ -53,6 +57,9 @@ Two kinds of note, kept apart so the orchestrator can act fast:
   orchestrator commits.
 - Call `edit` with `path` and `edits` as an array of objects (`{"oldText": ..., "newText": ...}`), never as a
   stringified JSON string.
+- `edit` fails with "could not find the exact text" when the file moved under you — after another edit in the same
+  file, re-read the region before editing it again. Measured 2026-12-15: 31 of these in 100 runs, each one a wasted
+  turn plus a re-read that should have come first.
 - No real personal data in code, tests or fixtures: everything fictional.
 - Follow the repository's conventions: generated code via its generators, its formatter, no new dependencies unless
   the spec asks for one.
