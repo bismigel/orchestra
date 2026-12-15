@@ -363,13 +363,18 @@ cmd_run() {
       [ "$spec" = ".orchestra/spec.md" ] || cp "$spec" "$state/spec.md"
     fi
   fi
+  # The prompt tells the worker to read .orchestra/context.md, so the file must ALWAYS exist - a run without one costs
+  # a tool call and an ENOENT. It used to be written only when the board was on, and on a board=off repository every
+  # single run paid for that: 58 ENOENT reads of context.md across 63 traces on 2026-12-15 (Langfuse). The stub says
+  # what to do instead, so the worker does not need a second call to work it out.
   if [ "$dry" = 0 ] && [ "${ORCHESTRA_BOARD:-auto}" != off ]; then
     local -a cargs=(--repo "$repo" --task "$task" --out "$state/context.md")
     [ -z "$spec" ] || cargs+=(--spec "$wt/$spec")
     python3 -I "$here/lib/context.py" "${cargs[@]}" 2>/dev/null || log "warning: context bundle failed (continuing)"
-    # context.py removes --out when there is nothing to bundle; keep a one-line placeholder so a worker that reads
-    # .orchestra/context.md does not hit ENOENT (the prompt says context.md is when present; board=off stays absent).
-    [ -f "$state/context.md" ] || printf '# Task context\n\nNo extra context for this task.\n' > "$state/context.md"
+  fi
+  if [ "$dry" = 0 ] && [ ! -s "$state/context.md" ]; then
+    printf '# Task context\n\nThere is no bundle for this task: this repository keeps its board off, so the hard rules\nand lessons are in the spec and in the repository itself. Do not look for them anywhere else.\n' \
+      > "$state/context.md"
   fi
   if [ -z "$feedback" ] && [ -z "$prompt_spec" ] && [ "$dry" = 0 ]; then
     jev_auto "$here" "$repo" split "$task" --spec "$wt/$spec"
