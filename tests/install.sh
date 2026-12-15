@@ -56,8 +56,8 @@ else
   bad "the installed copy has no .source"
 fi
 case "$(readlink -f "$D/home/.pi/agent/bin/orchestra-worker" 2>/dev/null)" in
-  "$SHARE"/current/bin/orchestra-worker|"$SHARE"/versions/*/bin/orchestra-worker) ok "~/.pi/agent/bin is repointed at the copy" ;;
-  *) bad "~/.pi/agent/bin points at: $(readlink -f "$D/home/.pi/agent/bin/orchestra-worker" 2>/dev/null)" ;;
+  "$SHARE"/current/bin/orchestra-worker|"$SHARE"/versions/*/bin/orchestra-worker) ok "pi bin link is repointed at the copy" ;;
+  *) bad "pi bin link points at: $(readlink -f "$D/home/.pi/agent/bin/orchestra-worker" 2>/dev/null)" ;;
 esac
 grep -qF 'pi bin: repointed: orchestra-worker' <<<"$OUT" && ok "install says it repointed the pi bin link" \
   || bad "install did not report the pi bin repoint"
