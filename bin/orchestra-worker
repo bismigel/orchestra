@@ -408,6 +408,7 @@ print(t)' "$tpl")
   local n=$(( ${#runs[@]} + 1 )) out="$state/runs/run-$(( ${#runs[@]} + 1 ))"
   rm -f "$state/report.json"
 
+  trace_ext_check
   local -a hargv; harness_argv hargv "$task" "$state" "$prompt"
   egress_plan "$dry"
   local -a sandbox; build_sandbox sandbox "$wt" "$gitdir" "$common" "$state" "$devenv" "$sbox_home"
@@ -1270,6 +1271,34 @@ model_allowed() {
 sandbox_home() { # sandbox_home <repo> <task>
   local base=${ORCHESTRA_SANDBOX_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/orchestra/sandbox-home}
   printf '%s/%s-%s' "$base" "$(basename "$1")" "$2"
+}
+
+# trace_ext_check: drop a trace extension the run cannot load, with a warning. The extension path is a path INSIDE the
+# jail, and pi aborts on a missing file ("Failed to load extension ... path does not exist"), so the run dies in 0s
+# having done nothing: measured 2026-12-15, every cloud profile, because the worker-agent bind that carries the npm
+# telemetry is only set on the local profiles. Telemetry is optional; the run is not.
+trace_ext_check() {
+  [ -n "${ORCHESTRA_TRACE_EXT:-}" ] || return 0
+  [ "${ORCHESTRA_TRACE_BACKEND:-off}" != off ] || return 0
+  trace_ext_visible && return 0
+  log "warning: trace extension $ORCHESTRA_TRACE_EXT is not visible in the sandbox (no bind covers it): tracing off for this run"
+  ORCHESTRA_TRACE_EXT=""
+}
+
+# trace_ext_visible: does a bind make ORCHESTRA_TRACE_EXT exist inside the jail? The host path answers for
+# ORCHESTRA_SANDBOX=none; otherwise every bind's destination -> source mapping is tried.
+trace_ext_visible() {
+  local ext=${ORCHESTRA_TRACE_EXT:-}
+  [ -n "$ext" ] || return 1
+  [ -e "$ext" ] && return 0
+  local pair src dst
+  for pair in $ORCHESTRA_RO_BINDS $ORCHESTRA_RW_BINDS; do
+    src=${pair%%:*}; dst=${pair#*:}; src=${src/#\~/$HOME}; dst=${dst/#\~/$HOME}
+    case "$ext" in
+      "$dst"/*) [ -e "${src}${ext#"$dst"}" ] && return 0 ;;
+    esac
+  done
+  return 1
 }
 
 build_sandbox() {

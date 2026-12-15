@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.8.0 (unreleased)
+- **A trace extension the sandbox cannot see no longer kills the run.** `ORCHESTRA_TRACE_EXT` names a path *inside* the jail, and pi aborts on a missing file before the first turn, so the run ended in 0s with 0 tool calls. Measured 2026-12-15: every cloud profile (deepseek, frontier, qwen, glm, qwenmax), because the worker-agent bind that carries the npm telemetry is only set on the local profiles. The extension is now dropped with a warning when no bind makes it reachable, and the cloud profiles in the example config bind the worker-agent dir like the local ones do.
 - **`ORCHESTRA_LOOP_TURNS`** stops a run after N consecutive turns with no edit/write that only read the same 1-2 files (exit 5, same kill path as the caps). From the Langfuse review: T105 spent 116 consecutive bash turns on one file. `.orchestra/notes.md` is pre-created and `run` always writes a `context.md` placeholder when bundling is on, so the prompt's first reads do not hit ENOENT; the worker prompt also says not to run writing git commands in the sandbox and to pass `edit` an array of objects.
 - **`ORCHESTRA_MAX_CALLS`** stops a run after N tool calls (exit 5, the same kill path as the cost cap). Adapted from
   Claude Code's headless turn limit, for a reason specific to this estate: **every local lane costs `$0.0000`**, so
