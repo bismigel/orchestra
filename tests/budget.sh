@@ -94,5 +94,22 @@ grep -q "looping: 3 turns with no edit (1 file(s))" "$TMP/out" && ok "progress n
 grep -q "LOOPING: stopped reading the same file(s)" "$TMP/out" && ok "the card explains the loop stop" || bad "card lacks LOOPING"
 sleep 0.5; alive "$(cat "$WT/L2/.orchestra/loop.pid" 2>/dev/null)" && bad "the worker survived the loop guard" || ok "the loop guard kills the worker for real"
 
+# 7. The trace extension is a path INSIDE the jail. A path no bind can make visible is dropped with a warning: pi
+# aborts on a missing extension file, and telemetry must never be the reason a run dies (measured 2026-12-15: every
+# cloud profile failed in 0s because only the local profiles bound the worker-agent dir).
+( cd "$TMP/repo" && ORCHESTRA_TRACE_BACKEND=langfuse ORCHESTRA_TRACE_ENDPOINT=http://127.0.0.1:4318 \
+    ORCHESTRA_TRACE_EXT=/home/worker/.pi/agent/absent/telemetry.js ORCHESTRA_MAX_COST=0.05 \
+    "$W" run B7 --spec spec.md ) > "$TMP/out" 2>&1; rc=$?
+[ "$rc" = 5 ] && grep -q "warning: trace extension /home/worker/.pi/agent/absent/telemetry.js is not visible" "$TMP/out" \
+  && ok "an invisible trace extension is dropped with a warning, and the run still starts" \
+  || { bad "trace-ext guard: rc $rc"; tail -3 "$TMP/out" | sed 's/^/     /'; }
+
+touch "$TMP/visible.js"
+( cd "$TMP/repo" && ORCHESTRA_TRACE_BACKEND=langfuse ORCHESTRA_TRACE_ENDPOINT=http://127.0.0.1:4318 \
+    ORCHESTRA_TRACE_EXT="$TMP/visible.js" ORCHESTRA_MAX_COST=0.05 \
+    "$W" run B8 --spec spec.md ) > "$TMP/out" 2>&1; rc=$?
+[ "$rc" = 5 ] && ! grep -q "warning: trace extension" "$TMP/out" \
+  && ok "a reachable trace extension is kept, with no warning" || bad "visible ext: rc $rc, $(grep -c 'warning: trace' "$TMP/out") warning(s)"
+
 echo "budget: $pass passed, $fail failed"
 [ "$fail" = 0 ]
