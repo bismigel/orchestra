@@ -43,18 +43,22 @@ out=$(cd "$TMP/task" && PATH="$TMP/shadow:$CP/bin:$PATH" XDG_CONFIG_HOME="$TMP/c
 [ "$rc" = 1 ] && grep -q "worker on PATH is shadowed: $TMP/shadow/orchestra-worker -> $SRC/bin/orchestra-worker" <<<"$out" \
   && ok "doctor fails when the shadow is first on PATH (doctor runs from the shadow)" || bad "shadow-first rc $rc: $out"
 ln -sfn "$HOME/.local/share/orchestra/current/bin/orchestra-worker" "$TMP/shadow/orchestra-worker"
-out=$(cd "$TMP/task" && PATH="$TMP/shadow:$CP/bin:$PATH" XDG_CONFIG_HOME="$TMP/cfg2" ORCHESTRA_BASE=main orchestra-worker doctor 2>&1); rc=$?
-[ "$rc" = 0 ] && grep -q "worker on PATH: $TMP/shadow/orchestra-worker -> ~/.local/share/orchestra/versions/v1/bin/orchestra-worker" <<<"$out" \
-  && ! grep -q shadowed <<<"$out" && ok "repointed PATH link passes doctor" || bad "repointed PATH rc $rc: $out"
+# Assert on the PATH verdict, NOT on doctor's exit code. doctor checks the whole setup (harness, model, key, base,
+# sandbox, jev, herdr); a CI runner has no `pi` on PATH, so it exits 1 for a reason that has nothing to do with the
+# copy. Measured 2026-12-15: this case passed locally and failed on every CI run with "pi is not on PATH", which made
+# main red for a test that only held on a developer machine.
+out=$(cd "$TMP/task" && PATH="$TMP/shadow:$CP/bin:$PATH" XDG_CONFIG_HOME="$TMP/cfg2" ORCHESTRA_BASE=main orchestra-worker doctor 2>&1)
+grep -q "worker on PATH: $TMP/shadow/orchestra-worker -> ~/.local/share/orchestra/versions/v1/bin/orchestra-worker" <<<"$out" \
+  && ! grep -q shadowed <<<"$out" && ok "repointed PATH link passes the PATH check" || bad "repointed PATH: $out"
 out=$(cd "$TMP/task" && PATH="$CP/bin:$PATH" XDG_CONFIG_HOME="$TMP/cfg2" ORCHESTRA_BASE=main "$CP/bin/orchestra-worker" doctor 2>&1)
 grep -q "worker on PATH: $CP/bin/orchestra-worker" <<<"$out" && ! grep -q "shadowed" <<<"$out" \
   && ok "doctor accepts the copy on PATH" || bad "copy PATH doctor: $out"
 
 # A machine that never installed has nothing to shadow: the checkout on PATH is fine.
 out=$(cd "$TMP/task" && HOME="$TMP/nocopy" PATH="$TMP/shadow:$PATH" XDG_CONFIG_HOME="$TMP/cfg2" ORCHESTRA_BASE=main \
-  "$SRC/bin/orchestra-worker" doctor 2>&1); rc=$?
-[ "$rc" = 0 ] && grep -q "worker on PATH: $TMP/shadow/orchestra-worker (checkout; no installed copy to shadow)" <<<"$out" \
-  && ok "no installed copy: a checkout on PATH is not a shadow" || bad "no-copy PATH rc $rc: $out"
+  "$SRC/bin/orchestra-worker" doctor 2>&1)
+grep -q "worker on PATH: $TMP/shadow/orchestra-worker (checkout; no installed copy to shadow)" <<<"$out" \
+  && ok "no installed copy: a checkout on PATH is not a shadow" || bad "no-copy PATH: $out"
 
 printf '\n# a later change\n' >> "$SRC/bin/orchestra-worker"
 out=$("$CP/bin/orchestra-worker" source 2>&1); rc=$?
