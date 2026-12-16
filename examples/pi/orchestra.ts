@@ -291,8 +291,29 @@ function runningRuns(cwd) {
   });
 }
 
+/** Adopt runs this session did not start (a `bash orchestra-worker run &`, or a session that was replaced): a light
+ * poll of `status --json`, so a run nobody is waiting for still wakes the agent when it ends. The `.announced` marker
+ * keeps two orchestrators in one repository from both shouting. */
+export function adoptRuns(pi, cwd, everyMs = WAKE_MS * 2) {
+  if (everyMs <= 0) return () => {};
+  const tick = () =>
+    void runningRuns(cwd).then((runs) => {
+      for (const r of runs)
+        watchFinishedRun(pi, { task: r.task, worktree: r.worktree, run: r.run, intervalMs: everyMs, cwd });
+    });
+  tick();
+  const iv = setInterval(tick, everyMs);
+  if (typeof iv.unref === "function") iv.unref();
+  adopters.add(iv);
+  return () => clearInterval(iv);
+}
+
+const adopters = new Set();
+
 export function stopWatching() {
   for (const stop of [...watching.values()]) stop();
+  for (const iv of adopters) clearInterval(iv);
+  adopters.clear();
 }
 
 /** Live progress into pi's tool view: the last few lines, throttled. Never required. */
@@ -421,10 +442,7 @@ export default function (pi) {
     pi.on("session_start", () => {
       edits.reset();
       // A run launched by a session that was replaced keeps going; this one adopts it so the wake still happens.
-      const cwd0 = process.cwd();
-      void runningRuns(cwd0).then((runs) => {
-        for (const r of runs) watchFinishedRun(pi, { task: r.task, worktree: r.worktree, run: r.run, cwd: cwd0 });
-      });
+      adoptRuns(pi, process.cwd());
     });
     pi.on("session_shutdown", () => stopWatching());
     pi.on("tool_result", (event, ctx) => {
