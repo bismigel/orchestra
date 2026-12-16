@@ -26,6 +26,8 @@ harness_argv() {
     case "$report" in
       valid) printf "{\"task\":\"%s\",\"status\":\"done\",\"summary\":\"ok\",\"files_changed\":[],\"checks\":[],\"open_questions\":[]}" "$task" > .orchestra/report.json ;;
       invalid) echo "{not json" > .orchestra/report.json ;;
+      # Valid JSON, wrong key names: the natural mistake, and the one issue #83 measured (T13: 14m34s of work lost).
+      wrongkeys) printf "{\"task\":\"%s\",\"status\":\"done\",\"summary\":\"ok\",\"files\":[\"lib/a.sh\"],\"proof\":{\"t\":\"ok\"},\"open_questions\":[]}" "$task" > .orchestra/report.json ;;
       # A claim that contradicts its own evidence: done, with a failing check / an unmet acceptance item.
       contradict) printf "{\"task\":\"%s\",\"status\":\"done\",\"summary\":\"ok\",\"files_changed\":[],\"checks\":[{\"command\":\"./t.sh\",\"result\":\"fail\"}],\"open_questions\":[]}" "$task" > .orchestra/report.json ;;
       unmet) printf "{\"task\":\"%s\",\"status\":\"done\",\"summary\":\"ok\",\"files_changed\":[],\"checks\":[],\"open_questions\":[],\"acceptance\":[{\"item\":\"the card names the model\",\"met\":false}]}" "$task" > .orchestra/report.json ;;

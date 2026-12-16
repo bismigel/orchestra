@@ -114,6 +114,13 @@ assert "status" not in d, "the record must not guess a status"
 ' "$res" 2>/dev/null; then ok "[$sb] result.json names report_missing with derived facts, no guessed status"
     else bad "[$sb] report_missing facts: $(cat "$res" 2>/dev/null)"; fi
     expect_rc 4 "[$sb] invalid report fails the run" env FAKE_MODEL=fake/worker-1 FAKE_REPORT=invalid "$W" run "badrep-$sb" --spec spec.md
+    # A valid, truthful report with the wrong key names: the card must name the keys and the natural aliases, not just
+    # "no valid report" (issue #83, measured on a real run that lost 14 minutes of finished work).
+    expect_rc 4 "[$sb] a report with the wrong key names fails" env FAKE_MODEL=fake/worker-1 FAKE_REPORT=wrongkeys "$W" run "wrongkeys-$sb" --spec spec.md
+    has "[$sb] the card names the missing keys" "report missing or wrong type: files_changed, checks"
+    has "[$sb] and the alias the worker chose" "\`files\` is \`files_changed\`"
+    has "[$sb] and says how to recover" "rewrite .orchestra/report.json with the keys the checklist names"
+    hasnt "[$sb] an invalid report's status is not printed as fact" "status    done: none"
     # A claim that contradicts its own evidence is not a claim (GVS5H: the tests override the manager's "done").
     expect_rc 4 "[$sb] done with a failing check is refused" env FAKE_MODEL=fake/worker-1 FAKE_REPORT=contradict "$W" run "contra-$sb" --spec spec.md
     has "[$sb] the refusal names the failing check" "its own checks failed: ./t.sh"
