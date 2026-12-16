@@ -23,6 +23,25 @@ import task_lint  # noqa: E402  (same directory; shares the spec parser so the t
 
 MAX_ITEMS = 12          # a memory aid, not a plan; more than this is an L12 signal, not a longer checklist
 REPORT_STEP = "write .orchestra/report.json (valid JSON) and stop"
+# The worker is told to write the report and never sees the schema: it lives in check_report (bin/orchestra-worker) and
+# in docs/, neither of which the worker opens. Measured 2026-07 (jiffleyrealms T13): a complete, truthful report with
+# `files`/`proof` instead of `files_changed`/`checks` was rejected as "no valid report" after 14m34s of finished work.
+# The keys go in the one file the worker actually reads.
+REPORT_SCHEMA = """\
+```json
+{
+  "task": "the task id, exactly",
+  "status": "done | partial | blocked",
+  "summary": "one or two sentences: what changed and how you know",
+  "files_changed": ["every file you changed"],
+  "checks": [{"command": "what you ran", "result": "pass | fail"}],
+  "open_questions": ["anything the orchestrator must decide (empty list if none)"],
+  "assumptions": ["optional: calls you made that the spec did not settle"],
+  "acceptance": [{"item": "the spec bullet", "met": true}]
+}
+```
+Use those key names exactly (`files_changed`, not `files`; `checks`, not `proof`): the run is rejected as
+"no valid report" and its work is not reviewed when a key is missing or the wrong type."""
 
 
 def bullet_text(line):
@@ -53,6 +72,7 @@ def build(spec_path, spec_label=""):
         out.append(f"- [ ] {i[:160]}")
     if len(items) > MAX_ITEMS:
         out.append(f"- [ ] ... {len(items) - MAX_ITEMS} more acceptance items in `.orchestra/spec.md` (read them)")
+    out += ["", REPORT_SCHEMA, ""]
     out.append(f"- [ ] {REPORT_STEP}")
     return "\n".join(out) + "\n", len(items)
 

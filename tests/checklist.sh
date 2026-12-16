@@ -42,6 +42,19 @@ if tail -1 "$TMP/checklist.md" | grep -q '^- \[ \] write .orchestra/report.json'
   ok "the last line is the step that gets lost"
 else bad "last line: $(tail -1 "$TMP/checklist.md")"; fi
 
+# The worker never opens bin/orchestra-worker or docs/, so the schema has to be in the file it does read. Measured
+# (jiffleyrealms T13): a complete report with `files`/`proof` was rejected after 14m34s of finished work.
+if grep -q '"files_changed"' "$TMP/checklist.md" && grep -q '"checks"' "$TMP/checklist.md" \
+   && grep -q '"open_questions"' "$TMP/checklist.md" && grep -q '"status"' "$TMP/checklist.md"; then
+  ok "the checklist names the report schema the harness actually accepts"
+else bad "the checklist does not name the report keys: $(grep -c 'files_changed' "$TMP/checklist.md") found"; fi
+if grep -q '`files_changed`, not `files`' "$TMP/checklist.md"; then
+  ok "and names the two keys a worker invents instead"
+else bad "no hint for the natural wrong key names"; fi
+if awk '/^```json/{j=1;next} j&&/^```$/{j=0} j' "$TMP/checklist.md" | python3 -c 'import json,sys; d=json.load(sys.stdin); raise SystemExit(0 if set(d)>= {"task","status","summary","files_changed","checks","open_questions"} else 1)'; then
+  ok "the schema block is valid JSON with the required keys"
+else bad "the schema block is not parseable JSON"; fi
+
 if grep -q '^- \[ \] `./tests/a.sh` passes' "$TMP/checklist.md" \
    && grep -q '^- \[ \] the card names the model' "$TMP/checklist.md"; then
   ok "an item that is already a checkbox is not doubled, and markers are stripped"

@@ -490,7 +490,7 @@ except Exception: print(0)' "$out.usage.json" 2>/dev/null) || responses=0
   local missing="" claimed=""
   if [ -n "$bad" ]; then log "MODEL POLICY: model(s) not allowed answered:$bad"; rc=3
   elif [ "$rc" = 3 ]; then :   # the no-model refusal above already decided it
-  elif ! check_report "$state/report.json" "$task"; then
+  elif ! check_report "$state/report.json" "$task" "$state/runs/run-$n.report-error"; then
     [ "$rc" = 0 ] && rc=4
     [ -s "$state/report.json" ] || missing=1
   fi
@@ -530,9 +530,15 @@ if sys.argv[6]:
         if k in s: d[k] = s[k]
 if int(sys.argv[2]) == 6:
     d["proofs_failed"] = True
+try:
+    why = open(sys.argv[10]).read().strip()
+except (OSError, IndexError):
+    why = ""
+if why and not d.get("report_missing"):
+    d["report_error"] = why
 json.dump(d, open(sys.argv[1], "w"))' \
     "$out.result.json" "$rc" "$secs" "${ORCHESTRA_FALLBACK_FROM:-}" "${ORCHESTRA_FALLBACK_EXIT:-}" "$missing" "$snap" \
-    "$(work_tree "$wt")" "${ORCHESTRA_SOURCE_COMMIT:-?}"
+    "$(work_tree "$wt")" "${ORCHESTRA_SOURCE_COMMIT:-?}" "$out.report-error"
   # GVS5H stops the loop when the manager reissues the same task: no progress is a fact, not a judgment. The tree is
   # the fact here - a feedback round that changed nothing cannot have fixed anything, whatever its report claims.
   if [ "$n" -gt 1 ]; then
@@ -1432,33 +1438,47 @@ fi
 shift; exec "$@"'
 
 
+# check_report <report> <task> [why-file]: exit 0 when the report is valid; on failure the reason is logged and, when a
+# third argument is given, also written there so the end card can name it instead of only "no valid report".
 check_report() {
-  local f=$1 task=$2
-  [ -s "$f" ] || { log "no report written ($f)"; return 1; }
-  python3 -I - "$f" "$task" <<'PY' || return 1
+  local f=$1 task=$2 why=${3:-}
+  [ -s "$f" ] || { log "no report written ($f)"; [ -n "$why" ] && printf 'no report written\n' > "$why"; return 1; }
+  python3 -I - "$f" "$task" "$why" <<'PY' || return 1
 import json, sys
+why = sys.argv[3] if len(sys.argv) > 3 else ""
+def fail(msg):
+    if why:
+        open(why, "w").write(msg + "\n")
+    sys.exit("orchestra-worker: " + msg)
 try:
     r = json.load(open(sys.argv[1]))
 except Exception as e:
-    sys.exit(f"orchestra-worker: report is not valid JSON: {e}")
+    fail(f"report is not valid JSON: {e}")
 need = {"task": str, "status": str, "summary": str, "files_changed": list, "checks": list, "open_questions": list}
 bad = [k for k, t in need.items() if not isinstance(r.get(k), t)]
-if bad: sys.exit(f"orchestra-worker: report missing or wrong type: {', '.join(bad)}")
-if r["status"] not in ("done", "partial", "blocked"): sys.exit("orchestra-worker: report status must be done, partial or blocked")
+if bad:
+    # Name the natural wrong choice: a worker that invents the schema picks `files`/`proof`, and a rejection that only
+    # lists what is missing leaves it guessing again on the next round.
+    hints = []
+    for want, got in (("files_changed", "files"), ("checks", "proof")):
+        if want in bad and got in r:
+            hints.append(f"`{got}` is `{want}`")
+    fail("report missing or wrong type: " + ", ".join(bad) + ((" - " + "; ".join(hints)) if hints else ""))
+if r["status"] not in ("done", "partial", "blocked"): fail("report status must be done, partial or blocked")
 for k in ("assumptions", "out_of_scope_needed"):
-    if k in r and not isinstance(r[k], list): sys.exit(f"orchestra-worker: report field {k} must be a list")
-if r["task"] != sys.argv[2]: sys.exit(f"orchestra-worker: report is for task {r['task']}, not {sys.argv[2]}")
+    if k in r and not isinstance(r[k], list): fail(f"report field {k} must be a list")
+if r["task"] != sys.argv[2]: fail(f"report is for task {r['task']}, not {sys.argv[2]}")
 # A claim that contradicts its own evidence is not a claim. GVS5H (arXiv 2608.26480) lets the sample tests override the
 # manager's "done"; the cheapest form of that is here, where the report already carries the worker's own results.
 if r["status"] == "done":
     failed = [c.get("command", "?") for c in r["checks"]
               if isinstance(c, dict) and str(c.get("result", "")).lower() == "fail"]
     if failed:
-        sys.exit("orchestra-worker: report claims done but its own checks failed: " + "; ".join(failed[:3]))
+        fail("report claims done but its own checks failed: " + "; ".join(failed[:3]))
     unmet = [a.get("item", "?") for a in (r.get("acceptance") or [])
              if isinstance(a, dict) and a.get("met") is False]
     if unmet:
-        sys.exit("orchestra-worker: report claims done but acceptance is unmet: " + "; ".join(unmet[:3]))
+        fail("report claims done but acceptance is unmet: " + "; ".join(unmet[:3]))
 PY
 }
 
@@ -1573,7 +1593,17 @@ if thfrom:
     print(f"   retry     thinking off (was {thfrom}): the first attempt was rejected by the provider")
 res_meta = load(f"{state}/runs/run-{n}.result.json")
 print(f"   source    {res_meta.get('source', '?')}")
-if rep:
+# Only a report that EXISTED and was rejected: when none was written, result.json says report_missing and the card has
+# its own, more useful words for that case ("finished, not died").
+report_err = ""
+try:
+    if not load(f"{state}/runs/run-{n}.result.json").get("report_missing"):
+        report_err = open(f"{state}/runs/run-{n}.report-error").read().strip()
+except OSError:
+    report_err = ""
+if report_err and rep:
+    print(f"   report    {report_err}")
+if rep and not report_err:
     blocking = rep.get("open_questions") or []
     assumed = rep.get("assumptions") or []
     print(f"   status    {rep.get('status')}: {rep.get('summary')}")
@@ -1595,6 +1625,10 @@ if rep:
     if run.get("truncations"):
         print(f"   truncated {run['truncations']} turn(s) hit the output limit: work in them was lost."
               " Prefer a smaller task or a different approach over another round of the same")
+elif report_err:
+    # A report exists but the harness rejected it: the reason is already printed above, and its content is not
+    # trustworthy - printing `status done: None` from it would contradict the exit code on the same card.
+    print("   fix       rewrite .orchestra/report.json with the keys the checklist names, then re-run with --feedback")
 else:
     # No report: say what the log does know, and which case this is. A provider error at the first turn is not a
     # finished run with no report; it is a worker that never ran, and the provider's message is the truth the old card
