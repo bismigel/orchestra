@@ -3279,10 +3279,25 @@ PY
       land_local "$wt" "$task" "$branch" "$onto" && return 0
       echo "$ORCHESTRA_BASE moved while proving; rebasing and proving again"; continue
     fi
-    if (cd "$wt" && bash -c "${ORCHESTRA_PUSH_CMD//\{branch\}/$branch}") >/dev/null 2>&1; then
+    local pushlog; pushlog=$(mktemp)
+    if (cd "$wt" && bash -c "${ORCHESTRA_PUSH_CMD//\{branch\}/$branch}") >"$pushlog" 2>&1; then
+      rm -f "$pushlog"
       echo "landed $task: $(git -C "$wt" log -1 --format='%h %s')"; return 0
     fi
-    echo "push rejected ($ORCHESTRA_BASE moved); rebasing and proving again"
+    # Only a base that actually moved deserves a rebase and a second proof. The old code called every failure
+    # "$ORCHESTRA_BASE moved" and threw git's own words away, so a pre-push hook refusing a PR-only repository
+    # (2026-12-16, measured) read as a concurrent push that never happened, and the gate ran twice for nothing.
+    ( cd "$wt" && git fetch -q "$remote" ) 2>/dev/null || true
+    local now; now=$(git -C "$wt" rev-parse "$ORCHESTRA_BASE^{commit}" 2>/dev/null || echo "")
+    if [ -n "$now" ] && [ "$now" != "$onto" ]; then
+      rm -f "$pushlog"
+      echo "push rejected ($ORCHESTRA_BASE moved); rebasing and proving again"; continue
+    fi
+    local pushed_log; pushed_log=$(tail -n 4 "$pushlog"); rm -f "$pushlog"
+    printf 'push rejected - the base did NOT move, so nothing here is a rebase problem:\n%s\n' \
+      "$(printf '%s\n' "$pushed_log" | sed 's/^/  /')" >&2
+    die "not landed: the remote refused the push. A pre-push hook refusing the commit means the tree did not pass the repository's gate; a 'protected branch' message means this branch needs a pull request (land --pr)."
+    :
   done
   die "push rejected twice; land again when $ORCHESTRA_BASE is quiet"
 }
