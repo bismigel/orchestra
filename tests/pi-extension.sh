@@ -33,12 +33,12 @@ case "$1" in
 esac
 STUB
 chmod +x "$TMP/bin/orchestra-worker"
-export EXT="$TMP/orchestra.mjs" REPO="$TMP/repo" PLAIN="$TMP/plain" PATH="$TMP/bin:$PATH"
+export EXT="$TMP/orchestra.mjs" REPO="$TMP/repo" PLAIN="$TMP/plain" WORK="$TMP" PATH="$TMP/bin:$PATH"
 out=$(cd "$TMP" && node --input-type=module - <<'JS' 2>&1
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 const m = await import(pathToFileURL(process.env.EXT).href);
-const { REPO, PLAIN } = process.env;
+const { REPO, PLAIN, WORK: TMP } = process.env;
 let pass = 0, fail = 0;
 const t = async (name, fn) => {
   try { await fn(); pass++; console.log("ok   " + name); } catch (e) { fail++; console.log("FAIL " + name + ": " + (e && e.message)); }
@@ -163,6 +163,63 @@ await t("ORCHESTRA_ABORT_ON_SESSION_END=1 stops it and reports the interruption"
   delete process.env.ORCHESTRA_ABORT_ON_SESSION_END;
   delete process.env.STUB_ON_TERM;
 });
+// A run that outlives the call keeps going while the agent is idle; when it ends the session must be woken, or the
+// orchestrator simply stops. The watcher is driven here through real files and a fake pi.
+await t("a finished run wakes the idle session, once, with the exit and the next command", async () => {
+  const { mkdirSync, writeFileSync, rmSync, existsSync } = await import("node:fs");
+  const wt = `${TMP}/wt-wake`;
+  const runs = `${wt}/.orchestra/runs`;
+  mkdirSync(runs, { recursive: true });
+  writeFileSync(`${wt}/.orchestra/run.json`, "{}");
+  writeFileSync(`${runs}/run-1.result.json`, JSON.stringify({ exit: 0, secs: 75 }));
+  const said = [];
+  const fakePi = { sendUserMessage: (t) => said.push(t) };
+  const stop = m.watchFinishedRun(fakePi, { task: "T9", worktree: wt, run: 1, intervalMs: 40, cwd: TMP });
+  await new Promise((r) => setTimeout(r, 120));
+  eq(said.length, 0, "quiet while the state file is there");
+  rmSync(`${wt}/.orchestra/run.json`);
+  await new Promise((r) => setTimeout(r, 200));
+  eq(said.length, 1, "one wake after it ends");
+  eq(/T9 finished: exit 0 \(ok\) after 1m15s/.test(said[0]), true, "names the exit and the time: " + said[0]);
+  eq(/orchestra_review T9/.test(said[0]), true, "says the next command");
+  eq(existsSync(`${runs}/run-1.announced`), true, "the announcement is claimed on disk");
+  stop();
+  // A second session that adopts the same run must not say it again.
+  const again = [];
+  m.watchFinishedRun({ sendUserMessage: (t) => again.push(t) }, { task: "T9", worktree: wt, run: 1, intervalMs: 20, cwd: TMP });
+  await new Promise((r) => setTimeout(r, 120));
+  eq(again.length, 0, "no second announcement for the same run");
+});
+
+await t("a failed run says so, and an unknown exit still wakes", async () => {
+  const { mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const wt = `${TMP}/wt-wake2`;
+  const runs = `${wt}/.orchestra/runs`;
+  mkdirSync(runs, { recursive: true });
+  writeFileSync(`${runs}/run-2.result.json`, JSON.stringify({ exit: 4, secs: 30 }));
+  writeFileSync(`${runs}/run-2.err`, "line one\nno report written\n");
+  writeFileSync(`${wt}/.orchestra/run.json`, "{}");
+  const said = [];
+  m.watchFinishedRun({ sendUserMessage: (t) => said.push(t) }, { task: "T8", worktree: wt, run: 2, intervalMs: 20, cwd: TMP });
+  await new Promise((r) => setTimeout(r, 60));
+  rmSync(`${wt}/.orchestra/run.json`);
+  await new Promise((r) => setTimeout(r, 150));
+  eq(said.length, 1, "one wake");
+  eq(/exit 4 \(NO VALID REPORT\)/.test(said[0]), true, "names the meaning: " + said[0]);
+  eq(/no report written/.test(said[0]), true, "carries the last line of the run's error");
+  eq(/with feedback/.test(said[0]), true, "says how to continue a failure");
+});
+
+await t("ORCHESTRA_WAKE_MS=0 and a missing state file mean no watcher at all", async () => {
+  const { mkdirSync } = await import("node:fs");
+  const wt = `${TMP}/wt-nowake`;
+  mkdirSync(`${wt}/.orchestra/runs`, { recursive: true });
+  const said = [];
+  const stop = m.watchFinishedRun({ sendUserMessage: (t) => said.push(t) }, { task: "T7", worktree: wt, run: 1, intervalMs: 0, cwd: TMP });
+  stop();
+  eq(said.length, 0, "no state file, no watcher");
+});
+
 console.log(`pi-extension: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
 JS

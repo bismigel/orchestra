@@ -7,7 +7,7 @@
 // updates, for the person watching. Workers never load extensions (they start pi with --no-extensions).
 // @ts-nocheck
 import { execFile, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Type } from "typebox";
 
@@ -163,6 +163,138 @@ function safeNotify(ctx, text, kind) {
   }
 }
 
+// ---- a finished run wakes the session -------------------------------------------------------------------------
+// A detached run outlives the call that started it, and the agent goes idle while it works. Nothing used to say the
+// run had finished, so the orchestrator simply stopped: the work sat there until a person looked (measured
+// 2026-12-16, several waves). The watcher polls the run's state file and, when the CLI removes it at the end, wakes
+// the session with one line — pi starts a turn on an idle session, and the loop continues by itself.
+//
+// Cross-session safe: the announcement is claimed by writing `run-N.announced` first, so a replaced session that
+// adopts the same run does not say it twice. ORCHESTRA_WAKE_MS sets the poll (default 15 s, 0 disables the wake).
+
+const WAKE_MS = (() => {
+  const raw = process.env.ORCHESTRA_WAKE_MS;
+  const n = raw == null || raw === "" ? 15000 : Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+})();
+
+/** One line a person and a model both understand: what ended, how, and the next command. */
+export function finishedRunMessage(task, result, tailLines) {
+  const exit = result && typeof result.exit === "number" ? result.exit : null;
+  const meaning = exit != null && MEANING[exit] ? ` (${MEANING[exit]})` : "";
+  const secs = result && Number.isFinite(result.secs) ? result.secs : null;
+  const took = secs == null ? "" : secs >= 60 ? ` after ${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, "0")}s` : ` after ${secs}s`;
+  const head =
+    exit == null
+      ? `[orchestra] ${task} finished${took} (no result file: the run died before it could say why).`
+      : `[orchestra] ${task} finished: exit ${exit}${meaning}${took}.`;
+  const tail = (tailLines || []).filter(Boolean).slice(-2);
+  const next =
+    exit === 0
+      ? `Next: orchestra_review ${task}, then prove and land.`
+      : `Next: orchestra-worker status, then orchestra_run ${task} with feedback (or review it if the work is done).`;
+  return [head, ...tail.map((l) => "   " + l), next].join("\n");
+}
+
+/** Wake the session. An idle session starts a turn; a busy one gets the message as a follow-up. Silent if pi has no
+ * way to take it (a test harness), because a wake is a courtesy, never a requirement. */
+function wake(pi, text) {
+  try {
+    if (typeof pi.sendUserMessage === "function") {
+      try {
+        pi.sendUserMessage(text);
+        return true;
+      } catch {
+        pi.sendUserMessage(text, { deliverAs: "followUp" });
+        return true;
+      }
+    }
+  } catch {
+    /* fall through to a custom message */
+  }
+  try {
+    if (typeof pi.sendMessage === "function") {
+      pi.sendMessage({ customType: "orchestra-run-finished", content: text, display: true }, {
+        triggerTurn: true,
+        deliverAs: "followUp",
+      });
+      return true;
+    }
+  } catch {
+    /* nothing to do */
+  }
+  return false;
+}
+
+const watching = new Map(); // "<worktree>#<run>" -> stop()
+
+/** Watch one run and wake the session when it ends. Returns a stop function; idempotent per run. */
+export function watchFinishedRun(pi, { task, worktree, run, intervalMs = WAKE_MS, cwd = process.cwd() }) {
+  const key = `${worktree}#${run}`;
+  if (watching.has(key)) return watching.get(key);
+  const stateFile = join(worktree, ".orchestra", "run.json");
+  const runsDir = join(worktree, ".orchestra", "runs");
+  const resultFile = join(runsDir, `run-${run}.result.json`);
+  const seenFile = join(runsDir, `run-${run}.announced`);
+  if (intervalMs <= 0 || !existsSync(stateFile)) return () => {};
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    clearInterval(iv);
+    watching.delete(key);
+  };
+  const iv = setInterval(() => {
+    if (stopped) return;
+    try {
+      if (existsSync(stateFile)) return; // still working
+      stop();
+      if (existsSync(seenFile)) return; // another session already said so
+      try {
+        writeFileSync(seenFile, `${new Date().toISOString()} ${process.pid} ${task}\n`);
+      } catch {
+        /* a read-only worktree still deserves the wake */
+      }
+      let result = null;
+      try {
+        result = JSON.parse(readFileSync(resultFile, "utf8"));
+      } catch {}
+      let tail = [];
+      try {
+        tail = readFileSync(join(runsDir, `run-${run}.err`), "utf8")
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(-2);
+      } catch {}
+      wake(pi, finishedRunMessage(task, result, tail));
+    } catch {
+      /* a watcher never breaks the session */
+    }
+  }, intervalMs);
+  if (typeof iv.unref === "function") iv.unref();
+  watching.set(key, stop);
+  return stop;
+}
+
+/** Runs still going in this repository: adoption, so a replaced session picks up a run it did not start. */
+function runningRuns(cwd) {
+  return new Promise((resolve) => {
+    execFile(BIN, ["status", "--json"], { cwd, timeout: 5000 }, (err, stdout) => {
+      if (err) return resolve([]);
+      try {
+        const d = JSON.parse(String(stdout));
+        resolve((d.runs || []).filter((r) => r.state === "running" && r.worktree && r.run));
+      } catch {
+        resolve([]);
+      }
+    });
+  });
+}
+
+export function stopWatching() {
+  for (const stop of [...watching.values()]) stop();
+}
+
 /** Live progress into pi's tool view: the last few lines, throttled. Never required. */
 function progressUpdater(onUpdate, header) {
   if (typeof onUpdate !== "function") return undefined;
@@ -286,7 +418,15 @@ export function createDirectEditTracker(env = process.env) {
 export default function (pi) {
   const edits = createDirectEditTracker();
   if (typeof pi.on === "function") {
-    pi.on("session_start", () => edits.reset());
+    pi.on("session_start", () => {
+      edits.reset();
+      // A run launched by a session that was replaced keeps going; this one adopts it so the wake still happens.
+      const cwd0 = process.cwd();
+      void runningRuns(cwd0).then((runs) => {
+        for (const r of runs) watchFinishedRun(pi, { task: r.task, worktree: r.worktree, run: r.run, cwd: cwd0 });
+      });
+    });
+    pi.on("session_shutdown", () => stopWatching());
     pi.on("tool_result", (event, ctx) => {
       try {
         const note = edits.observe({ toolName: event.toolName, input: event.input, isError: event.isError, cwd: (ctx && ctx.cwd) || process.cwd() });
@@ -381,6 +521,10 @@ export default function (pi) {
         // Never an empty result: a model that cannot tell "interrupted" from "no report" re-runs a finished task or
         // waits on a dead one. Ask the CLI what the run's state is and say it in the same card shape.
         const st = await statusFor(p.task, cwd);
+        // It keeps running, so it will finish with nobody waiting: wake this session when it does.
+        if (r.detached && st && st.worktree && st.run) {
+          watchFinishedRun(pi, { task: p.task, worktree: st.worktree, run: st.run, cwd });
+        }
         const text = interruptedCard(p.task, r, secs, st);
         safeNotify(ctx, `orchestra run ${p.task}: ${r.detached ? "detached, still running" : "interrupted"}`, "warning");
         return {
