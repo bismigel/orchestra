@@ -28,6 +28,27 @@ rc=$(doc ORCHESTRA_MODEL=fake/worker-1 ORCHESTRA_ALLOWED_MODELS=other/m ORCHESTR
 [ "$rc" = 1 ] && grep -q "not in ORCHESTRA_ALLOWED_MODELS" "$TMP/out" && ok "a model outside the allowlist fails" || bad "allowlist: rc $rc"
 rc=$(doc ORCHESTRA_MODEL=fake/worker-1 ORCHESTRA_KEY_ENV= ORCHESTRA_SANDBOX=none)
 [ "$rc" = 1 ] && grep -q "without ORCHESTRA_ALLOW_UNSANDBOXED" "$TMP/out" && ok "sandbox none without the opt-in fails" || bad "sandbox none: rc $rc"
+
+# TLS trust store (issue #84): the jail sets SSL_CERT_FILE, which REPLACES the trust store. A private-only bundle plus a
+# cloud model is a run that dies before the first turn, so doctor has to say so before the money is spent. Both
+# directions, so the check cannot pass by silence.
+printf -- '-----BEGIN CERTIFICATE-----\nMIIBhomelab\n-----END CERTIFICATE-----\n' > "$TMP/private-ca.crt"
+: > "$TMP/public-ca.crt"
+for i in $(seq 1 6); do printf -- '-----BEGIN CERTIFICATE-----\nMIIBpub%s\n-----END CERTIFICATE-----\n' "$i" >> "$TMP/public-ca.crt"; done
+printf -- '# ISRG Root X1\n' >> "$TMP/public-ca.crt"
+
+rc=$(doc ORCHESTRA_MODEL=qwencloud/glm-5.4 ORCHESTRA_CA_BUNDLE="$TMP/private-ca.crt" ORCHESTRA_KEY_ENV= ORCHESTRA_SANDBOX=none ORCHESTRA_ALLOW_UNSANDBOXED=1)
+[ "$rc" = 1 ] && grep -q "no public root, and the model qwencloud/glm-5.4 is not the local gateway" "$TMP/out" \
+  && ok "a private-only CA bundle with a cloud model FAILS, naming the certificate error it would cause" \
+  || { bad "cloud + private bundle: rc $rc"; grep tls "$TMP/out" | sed 's/^/     /'; }
+rc=$(doc ORCHESTRA_MODEL=malunggay-ai/local-auto ORCHESTRA_CA_BUNDLE="$TMP/private-ca.crt" ORCHESTRA_KEY_ENV= ORCHESTRA_SANDBOX=none ORCHESTRA_ALLOW_UNSANDBOXED=1)
+[ "$rc" = 0 ] && grep -q "ok    tls: ORCHESTRA_CA_BUNDLE" "$TMP/out" \
+  && ok "the same bundle is fine for a local model (the gateway's own CA)" || { bad "local + private bundle: rc $rc"; grep tls "$TMP/out" | sed 's/^/     /'; }
+rc=$(doc ORCHESTRA_MODEL=qwencloud/glm-5.4 ORCHESTRA_CA_BUNDLE="$TMP/public-ca.crt" ORCHESTRA_KEY_ENV= ORCHESTRA_SANDBOX=none ORCHESTRA_ALLOW_UNSANDBOXED=1)
+[ "$rc" = 0 ] && grep -q "6 certificate(s)" "$TMP/out" && ok "a bundle with public roots passes for a cloud model" \
+  || { bad "cloud + public bundle: rc $rc"; grep tls "$TMP/out" | sed 's/^/     /'; }
+rc=$(doc ORCHESTRA_MODEL=qwencloud/glm-5.4 ORCHESTRA_CA_BUNDLE="$TMP/missing.crt" ORCHESTRA_KEY_ENV= ORCHESTRA_SANDBOX=none ORCHESTRA_ALLOW_UNSANDBOXED=1)
+[ "$rc" = 1 ] && grep -q "is not readable" "$TMP/out" && ok "an unreadable bundle fails before a run starts" || bad "missing bundle: rc $rc"
 rc=$(doc ORCHESTRA_MODEL=fake/worker-1 ORCHESTRA_KEY_ENV= ORCHESTRA_SANDBOX=none ORCHESTRA_ALLOW_UNSANDBOXED=1 ORCHESTRA_MAX_COST=lots)
 [ "$rc" = 1 ] && grep -q "ORCHESTRA_MAX_COST must be a number" "$TMP/out" && ok "a malformed budget fails" || bad "budget: rc $rc"
 rc=$(doc ORCHESTRA_MODEL=fake/worker-1 ORCHESTRA_KEY_ENV= ORCHESTRA_SANDBOX=none ORCHESTRA_ALLOW_UNSANDBOXED=1 ORCHESTRA_EGRESS_ALLOW='http://x')
