@@ -220,6 +220,40 @@ await t("ORCHESTRA_WAKE_MS=0 and a missing state file mean no watcher at all", a
   eq(said.length, 0, "no state file, no watcher");
 });
 
+// A run started by someone else (a plain `bash orchestra-worker run &`, or the previous session) still wakes this one:
+// adoption polls status --json instead of trusting only the calls this session made.
+await t("adoption picks up a run this session did not start", async () => {
+  const { mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const wt = `${TMP}/wt-adopt`;
+  const runs = `${wt}/.orchestra/runs`;
+  mkdirSync(runs, { recursive: true });
+  writeFileSync(`${runs}/run-3.result.json`, JSON.stringify({ exit: 0, secs: 12 }));
+  writeFileSync(`${wt}/.orchestra/run.json`, "{}");
+  // The stub worker reports one running run whose worktree is the one above.
+  const bin = `${TMP}/bin`;
+  writeFileSync(
+    `${bin}/orchestra-worker`,
+    `#!/usr/bin/env bash
+case "$1" in
+  status) printf '{"runs":[{"task":"A1","state":"running","run":3,"worktree":"${wt}"}],"running":1}\n' ;;
+  *) exit 0 ;;
+esac
+`,
+  );
+  const { chmodSync } = await import("node:fs");
+  chmodSync(`${bin}/orchestra-worker`, 0o755);
+  const said = [];
+  const fakePi = { sendUserMessage: (t) => said.push(t) };
+  const stop = m.adoptRuns(fakePi, TMP, 40);
+  await new Promise((r) => setTimeout(r, 150));
+  eq(said.length, 0, "quiet while the run is going");
+  rmSync(`${wt}/.orchestra/run.json`);
+  await new Promise((r) => setTimeout(r, 300));
+  eq(said.length, 1, "one wake for an adopted run");
+  eq(/A1 finished: exit 0/.test(said[0]), true, "names the adopted task: " + said[0]);
+  stop();
+});
+
 console.log(`pi-extension: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
 JS
