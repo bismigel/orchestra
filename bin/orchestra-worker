@@ -2300,6 +2300,35 @@ cmd_doctor() {
           else fail_ "ORCHESTRA_SANDBOX=none without ORCHESTRA_ALLOW_UNSANDBOXED=1"; fi ;;
     *) fail_ "unknown ORCHESTRA_SANDBOX '$ORCHESTRA_SANDBOX'" ;;
   esac
+  # TLS trust store. The jail sets SSL_CERT_FILE to ORCHESTRA_CA_BUNDLE when it is set, and SSL_CERT_FILE REPLACES the
+  # trust store rather than adding to it - so a bundle holding only the homelab gateway's CA makes every cloud model
+  # answer UNABLE_TO_GET_ISSUER_CERT_LOCALLY before the first turn (issue #84, 2026-12-10, which the end card then
+  # called "finished, not died"). Local profiles are fine with a private bundle; a metered ones is not.
+  local ca_bundle_src=${ORCHESTRA_CA_BUNDLE/#\~/$HOME}
+  case "$ORCHESTRA_MODEL" in malunggay-ai/*|"") local ca_cloud=0 ;; *) local ca_cloud=1 ;; esac
+  if [ -n "$ORCHESTRA_CA_BUNDLE" ]; then
+    if [ ! -r "$ca_bundle_src" ]; then
+      fail_ "tls: ORCHESTRA_CA_BUNDLE $ORCHESTRA_CA_BUNDLE is not readable (the run would start without a trust anchor)"
+    else
+      local ca_n ca_public
+      # grep -c prints 0 and exits 1 on no match: keep the number, drop the exit status.
+      ca_n=$(grep -c 'BEGIN CERTIFICATE' "$ca_bundle_src" 2>/dev/null || true)
+      ca_public=$(grep -cE 'ISRG Root|DigiCert|GlobalSign|USERTrust|Baltimore|Sectigo|Amazon Root' "$ca_bundle_src" 2>/dev/null || true)
+      ca_n=${ca_n:-0}; ca_public=${ca_public:-0}
+      if [ "$ca_cloud" = 1 ] && [ "${ca_n:-0}" -lt 5 -o "${ca_public:-0}" = 0 ]; then
+        fail_ "tls: ORCHESTRA_CA_BUNDLE $ORCHESTRA_CA_BUNDLE holds $ca_n certificate(s) and no public root, and the model $ORCHESTRA_MODEL is not the local gateway: SSL_CERT_FILE replaces the trust store, so every request would fail with UNABLE_TO_GET_ISSUER_CERT_LOCALLY. Scope the bundle to the local profiles."
+      else
+        ok_ "tls: ORCHESTRA_CA_BUNDLE $ORCHESTRA_CA_BUNDLE ($ca_n certificate(s), $ca_public public root line(s))"
+      fi
+    fi
+  elif [ "$ca_cloud" = 1 ]; then
+    local ca_default=""
+    for p in /etc/ssl/certs/ca-certificates.crt /etc/ssl/cert.pem /etc/pki/tls/certs/ca-bundle.crt; do
+      [ -r "$p" ] && { ca_default=$p; break; }
+    done
+    if [ -n "$ca_default" ]; then ok_ "tls: $ORCHESTRA_MODEL trusts the system bundle ($ca_default)"
+    else warn_ "tls: $ORCHESTRA_MODEL is a cloud model and no system CA bundle was found; a run needs ORCHESTRA_CA_BUNDLE or a provider that ignores the system store"; fi
+  fi
   # Egress allowlist
   if [ -n "$ORCHESTRA_EGRESS_ALLOW" ]; then
     if python3 -I "$here/lib/egress_proxy.py" --check --allow "$ORCHESTRA_EGRESS_ALLOW" 2>/dev/null; then ok_ "egress allowlist: $ORCHESTRA_EGRESS_ALLOW"
