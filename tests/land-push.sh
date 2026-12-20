@@ -48,7 +48,7 @@ printf 'hi\n' > "$WT/greet.txt"
 # prove, then land on this repository (a local base would use compare-and-swap; here it is a remote base).
 land() {
   rm -rf "$WT/.orchestra/proofs.jsonl"
-  ( cd "$REPO" && ORCHESTRA_BASE=origin/main ORCHESTRA_GATE=true "$@" "$WORKER" land P1 ) >"$TMP/out" 2>&1
+  ( cd "$REPO" && ORCHESTRA_BASE=origin/main ORCHESTRA_GATE=true "$WORKER" land P1 ) >"$TMP/out" 2>&1
   rc=$?
 }
 prep() {

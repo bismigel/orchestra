@@ -2315,7 +2315,7 @@ cmd_doctor() {
       ca_n=$(grep -c 'BEGIN CERTIFICATE' "$ca_bundle_src" 2>/dev/null || true)
       ca_public=$(grep -cE 'ISRG Root|DigiCert|GlobalSign|USERTrust|Baltimore|Sectigo|Amazon Root' "$ca_bundle_src" 2>/dev/null || true)
       ca_n=${ca_n:-0}; ca_public=${ca_public:-0}
-      if [ "$ca_cloud" = 1 ] && [ "${ca_n:-0}" -lt 5 -o "${ca_public:-0}" = 0 ]; then
+      if [ "$ca_cloud" = 1 ] && { [ "${ca_n:-0}" -lt 5 ] || [ "${ca_public:-0}" = 0 ]; }; then
         fail_ "tls: ORCHESTRA_CA_BUNDLE $ORCHESTRA_CA_BUNDLE holds $ca_n certificate(s) and no public root, and the model $ORCHESTRA_MODEL is not the local gateway: SSL_CERT_FILE replaces the trust store, so every request would fail with UNABLE_TO_GET_ISSUER_CERT_LOCALLY. Scope the bundle to the local profiles."
       else
         ok_ "tls: ORCHESTRA_CA_BUNDLE $ORCHESTRA_CA_BUNDLE ($ca_n certificate(s), $ca_public public root line(s))"
