@@ -254,6 +254,28 @@ esac
   stop();
 });
 
+// pi's sendUserMessage is fire-and-forget: a busy session rejects a message without deliverAs asynchronously, so a
+// synchronous fake can never show the bug. This fake behaves like pi: busy, it rejects a bare message on a later tick.
+await t("a wake reaches a busy session as a follow-up", async () => {
+  const queued = [];
+  const errors = [];
+  const busyPi = {
+    sendUserMessage: (text, opts) => {
+      Promise.resolve()
+        .then(() => {
+          if (!opts?.deliverAs) throw new Error("Agent is already processing.");
+          queued.push({ text, as: opts.deliverAs });
+        })
+        .catch((e) => errors.push(e.message));
+    },
+  };
+  eq(m.wake(busyPi, "[orchestra] T1 finished"), true, "wake says it delivered");
+  await new Promise((r) => setTimeout(r, 20));
+  eq(errors.length, 0, "no 'already processing' error: " + errors.join("; "));
+  eq(queued.length, 1, "the message is queued");
+  eq(queued[0]?.as, "followUp", "as a follow-up, not a steer that would cut into the current turn");
+});
+
 console.log(`pi-extension: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
 JS
