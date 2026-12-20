@@ -197,17 +197,14 @@ export function finishedRunMessage(task, result, tailLines) {
 }
 
 /** Wake the session. An idle session starts a turn; a busy one gets the message as a follow-up. Silent if pi has no
- * way to take it (a test harness), because a wake is a courtesy, never a requirement. */
-function wake(pi, text) {
+ * way to take it (a test harness), because a wake is a courtesy, never a requirement.
+ * deliverAs is always passed: pi ignores it when idle, and a bare message to a busy session is rejected
+ * asynchronously ("Agent is already processing"), past any try/catch here, so the wake was lost. */
+export function wake(pi, text) {
   try {
     if (typeof pi.sendUserMessage === "function") {
-      try {
-        pi.sendUserMessage(text);
-        return true;
-      } catch {
-        pi.sendUserMessage(text, { deliverAs: "followUp" });
-        return true;
-      }
+      pi.sendUserMessage(text, { deliverAs: "followUp" });
+      return true;
     }
   } catch {
     /* fall through to a custom message */
