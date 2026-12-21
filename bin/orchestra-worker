@@ -342,6 +342,13 @@ cmd_run() {
   # of the worktree is the *run* HOME, which is the one that fills with caches.
   local sbox_home; sbox_home=$(sandbox_home "$repo" "$task")
   mkdir -p "$state/sessions" "$state/runs" "$state/home" "$sbox_home"
+  # A sandbox HOME whose task worktree is gone is cache, not state: nothing ever removed them, and 538 of them filled
+  # /mnt/dev to 100%, killing four workers with ENOSPC mid-run (2026-12-21). Sweep this repo's dead homes on every run;
+  # a live task's home is never touched (lib/clean.py --sweep-sandbox decides by the worktree's existence).
+  if [ "$dry" = 0 ]; then
+    python3 -I "$here/lib/clean.py" --repo "$repo" --worktrees "$(dirname "$wt")" --base "$ORCHESTRA_BASE" \
+      --sweep-sandbox >/dev/null 2>&1 || true
+  fi
   # The prompt names .orchestra/notes.md as the ledger; create it empty so the worker's first read succeeds instead
   # of burning a turn on ENOENT (measured: 1 read error in the Langfuse traces).
   if [ "$dry" = 0 ] && [ ! -f "$state/notes.md" ]; then : > "$state/notes.md"; fi

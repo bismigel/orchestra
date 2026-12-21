@@ -110,7 +110,31 @@ build_fixture() (
 if ! build_fixture > "$TMP/fixture.log" 2>&1; then
   bad "fixture"
   sed 's/^/     /' "$TMP/fixture.log"
-  printf 'clean: %d passed, %d failed\n' "$pass" "$fail"
+  # 6. Sandbox homes: a cache whose worktree is gone is removed; a live task's home and another repo's home are kept.
+#    538 of these filled /mnt/dev to 100% and four workers died with ENOSPC (2026-12-21).
+SBOX="$TMP/sbox"; mkdir -p "$SBOX/repo-Q/go/pkg/mod/x" "$SBOX/repo-E" "$SBOX/otherrepo-X"
+printf 'module x\n' > "$SBOX/repo-Q/go/pkg/mod/x/go.mod"; chmod 444 "$SBOX/repo-Q/go/pkg/mod/x/go.mod"
+chmod 555 "$SBOX/repo-Q/go/pkg/mod/x"
+OUT=$(run_clean); rc=$?
+check "a sandbox home with no worktree is listed" [ "$(grep -cF 'Q sandbox remove' <<<"$OUT" | tr -d ' ')" = 1 ]
+if grep -qF 'E sandbox' <<<"$OUT"; then bad "a live task's sandbox home was listed"; else ok "a live task's sandbox home is not listed"; fi
+if grep -qF 'otherrepo-X' <<<"$(ls "$SBOX")" && ! grep -qF 'X sandbox' <<<"$OUT"; then ok "another repository's sandbox home is not listed"; else bad "another repo's home was listed or missing"; fi
+OUT=$(run_clean --yes); rc=$?
+check "--yes with a stale sandbox home exits 0" [ "$rc" = 0 ]
+check "--yes removed the stale read-only sandbox home" is_gone "$SBOX/repo-Q"
+check "--yes kept the live task's sandbox home" exists "$SBOX/repo-E"
+check "--yes kept another repo's sandbox home" exists "$SBOX/otherrepo-X"
+if grep -qF 'removed sandbox home Q' <<<"$OUT"; then ok "--yes printed the sandbox home it removed"; else bad "no 'removed sandbox home Q' line: $OUT"; fi
+
+# --sweep-sandbox is what `run` calls on every task: it removes stale homes without --yes and says nothing about live ones.
+mkdir -p "$SBOX/repo-Z/deep"
+OUT=$(ORCHESTRA_SANDBOX_HOME="$SBOX" python3 -I "$ROOT/lib/clean.py" --repo "$REPO" --worktrees "$WT" --base main --sweep-sandbox 2>&1); rc=$?
+check "--sweep-sandbox exits 0" [ "$rc" = 0 ]
+check "--sweep-sandbox removed the stale home" is_gone "$SBOX/repo-Z"
+check "--sweep-sandbox kept the live task's home" exists "$SBOX/repo-E"
+if grep -qF 'removed stale sandbox home Z' <<<"$OUT"; then ok "--sweep-sandbox names what it removed"; else bad "--sweep-sandbox said: $OUT"; fi
+
+printf 'clean: %d passed, %d failed\n' "$pass" "$fail"
   exit 1
 fi
 ok "fixture"
@@ -120,7 +144,7 @@ MAIN_STATUS=$(git -C "$REPO" status --porcelain --untracked-files=all)
 BRANCHES_BEFORE=$(git -C "$REPO" for-each-ref --format='%(refname)' refs/heads)
 
 run_clean() {
-  ( cd "$REPO" && ORCHESTRA_BASE="${CLEAN_BASE:-main}" XDG_CONFIG_HOME="$XDG" "$WORKER" clean "$@" ) 2>&1
+  ( cd "$REPO" && ORCHESTRA_BASE="${CLEAN_BASE:-main}" XDG_CONFIG_HOME="$XDG" ORCHESTRA_SANDBOX_HOME="$TMP/sbox" "$WORKER" clean "$@" ) 2>&1
 }
 
 # 1. Listing only: the table, no changes.
