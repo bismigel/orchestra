@@ -12,6 +12,12 @@ A candidate is a git worktree directly under --worktrees for --repo. Each one is
 
 Every directory under <worktrees>/.scout is a scout run and is removed unless its run.json has a live pid.
 
+The per-task sandbox HOME (`<sandbox-home>/<repo>-<task>`) is a cache, not state: it was never removed, so 538 of them
+had filled /mnt/dev to 100% and four workers died with ENOSPC mid-run (2026-12-21). With --sandbox-home, a home whose
+worktree no longer exists (class `sandbox`) is listed with the worktrees and removed by --yes; --sweep-sandbox removes
+those stale homes without asking, for a run to call. A home with a live worktree, or for another repository, is never
+touched.
+
 Nothing is changed without --yes. Before an entry is removed its runs, cost and outcome are appended to the --ledger
 (JSON Lines); a record that cannot be written leaves the entry in place and counts as a failure. Removal uses
 `git worktree remove` without --force, so git refuses anything it considers in use; branches, the main checkout and
@@ -44,6 +50,48 @@ def pid_alive(path):
     except OSError:
         return False
     return True
+
+
+def sandbox_base():
+    """The sandbox-home directory: same rule as sandbox_home() in bin/orchestra-worker."""
+    return os.environ.get("ORCHESTRA_SANDBOX_HOME") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "orchestra", "sandbox-home")
+
+
+def rm_writable(path):
+    """Remove a tree that may hold read-only Go module files (Go makes the module cache 0444/0555)."""
+    for dp, dirs, files in os.walk(path):
+        try:
+            os.chmod(dp, 0o700)
+        except OSError:
+            pass
+        for f in files:
+            try:
+                os.chmod(os.path.join(dp, f), 0o600)
+            except OSError:
+                pass
+    shutil.rmtree(path)
+
+
+def stale_sandbox_homes(worktrees, sandbox, repo_name):
+    """Sandbox homes for this repository whose task worktree no longer exists: (task, path)."""
+    out = []
+    prefix = repo_name + "-"
+    try:
+        names = sorted(os.listdir(sandbox))
+    except OSError:
+        return out
+    for name in names:
+        if not name.startswith(prefix):
+            continue
+        task = name[len(prefix):]
+        path = os.path.join(sandbox, name)
+        if not os.path.isdir(path):
+            continue
+        if os.path.isdir(os.path.join(worktrees, task)):
+            continue
+        out.append((task, path))
+    return out
 
 
 def under_orchestra(path):
@@ -136,7 +184,19 @@ def main():
     parser.add_argument("--yes", action="store_true", help="actually remove what the table marks remove")
     parser.add_argument("--include-squashed", action="store_true", help="also remove squash-landed tasks")
     parser.add_argument("--ledger", help="archive every removed entry here first (JSON Lines)")
+    parser.add_argument("--sandbox-home", help="also list/remove sandbox homes whose worktree is gone (default: the standard cache dir)")
+    parser.add_argument("--sweep-sandbox", action="store_true", help="remove stale sandbox homes for this repository and exit")
     args = parser.parse_args()
+    if args.sweep_sandbox:
+        sandbox = args.sandbox_home or sandbox_base()
+        gone = stale_sandbox_homes(args.worktrees, sandbox, os.path.basename(args.repo.rstrip("/")))
+        for task, path in gone:
+            try:
+                rm_writable(path)
+                print("removed stale sandbox home %s" % task)
+            except OSError as exc:
+                print("could not remove sandbox home %s: %s" % (task, exc))
+        return 0
 
     if git(args.repo, "rev-parse", "--git-dir").returncode != 0:
         sys.stderr.write("clean: not a git repository: %s\n" % args.repo)
@@ -158,6 +218,9 @@ def main():
     for task, path in scout_dirs(args.worktrees):
         action = "keep" if pid_alive(os.path.join(path, "run.json")) else "remove"
         rows.append((task, "scout", action, path))
+    sandbox = args.sandbox_home or sandbox_base()
+    for task, path in stale_sandbox_homes(args.worktrees, sandbox, os.path.basename(args.repo.rstrip("/"))):
+        rows.append((task, "sandbox", "remove", path))
     rows.sort(key=lambda row: row[0])
 
     print("base: %s %s (as of the last fetch)" % (args.base, short))
@@ -179,6 +242,9 @@ def main():
     failed = False
     archived = []
     for task, cls, action, path in removable:
+        if cls == "sandbox":
+            archived.append((task, cls, action, path))   # a cache, not a task: nothing to archive
+            continue
         try:
             if cls == "scout":
                 record = history.scout_record(task, path, history.utc_now())
@@ -193,7 +259,7 @@ def main():
         archived.append((task, cls, action, path))
 
     for task, cls, action, path in archived:
-        if cls == "scout":
+        if cls in ("scout", "sandbox"):
             continue   # worktrees first, so git's own checks see the repository as it was
         result = git(args.repo, "worktree", "remove", path)
         if result.returncode == 0:
@@ -206,6 +272,15 @@ def main():
         failed = True
 
     for task, cls, action, path in archived:
+        if cls == "sandbox":
+            try:
+                rm_writable(path)
+            except OSError as exc:
+                print("could not remove sandbox home %s: %s" % (task, exc))
+                failed = True
+            else:
+                print("removed sandbox home %s" % task)
+            continue
         if cls != "scout":
             continue
         try:
