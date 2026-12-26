@@ -240,6 +240,7 @@ def collect(args, state):
     nums = run_numbers(runs_dir, "jsonl")
 
     run = None
+    result = None
     run_display = None
     if nums:
         n = max(nums)

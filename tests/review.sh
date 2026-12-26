@@ -265,6 +265,23 @@ if [ -z "$(git -C "$WT" diff --cached --name-only)" ]; then ok "the real index i
   bad "review changed the real index: $(git -C "$WT" diff --cached --name-only | tr '\n' ' ')"
 fi
 
+# 7b. A direct/split worktree with no worker runs still renders the no-run state instead of crashing (issue #127).
+NORUN="$TMP/no-runs-worktree"
+git -C "$REPO" worktree add -q -b R1-norun "$NORUN" main
+printf 'print(2)\n' > "$NORUN/src/a.py"
+( cd "$REPO" && ORCHESTRA_BASE=main ORCHESTRA_GATE='true' "$WORKER" review R1 --worktree "$NORUN" ) \
+  > "$TMP/out" 2> "$TMP/err"
+rc=$?
+if [ "$rc" = 0 ]; then ok "review with no runs exits 0"; else bad "review with no runs exits $rc"; sed 's/^/     /' "$TMP/err"; fi
+line_has "no-run header" "R1 · no worker runs"
+if grep -q "Traceback" "$TMP/err"; then bad "review with no runs crashed"; sed 's/^/     /' "$TMP/err"; else ok "review with no runs does not crash"; fi
+( cd "$REPO" && ORCHESTRA_BASE=main ORCHESTRA_GATE='true' "$WORKER" review R1 --json --worktree "$NORUN" ) \
+  > "$TMP/json" 2> "$TMP/err"
+rc=$?
+if [ "$rc" = 0 ]; then ok "review --json with no runs exits 0"; else bad "review --json with no runs exits $rc"; sed 's/^/     /' "$TMP/err"; fi
+json_check "--json with no runs has run null and no valid report" \
+  'd["run"] is None and d["report_valid"] is False and "report_missing" not in d'
+
 # 8. The scout view: not-found mappings, broken commands with fixes, and the paste block; a wrong task exits 1.
 python3 -I "$ROOT/lib/scout_view.py" "$ROOT/tests/fixtures/scout.json" S1 "$TMP/no-usage.json" \
   > "$TMP/out" 2> "$TMP/err"
