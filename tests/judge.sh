@@ -123,5 +123,22 @@ PY
 out=$(PATH="$TMP/bin:$PATH" "$W" judge T01 --backend agy --model claude-opus-5-5 --dry-run 2>&1)
 grep -q "judge: claude (agy: claude-opus-5-5)" <<<"$out" && ok "agy dry-run names the model" || bad "agy dry-run: $out"
 
+# helium alias + vibe backend (stub).
+cat > "$TMP/bin/vibe" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' '[{"role":"user","content":[{"type":"text","text":"hi"}]},{"role":"assistant","content":[{"type":"text","text":"{\"verdict\":\"approve\",\"findings\":[\"vibe ok\"]}"}]}]'
+STUB
+chmod +x "$TMP/bin/vibe"
+out=$(PATH="$TMP/bin:$PATH" "$W" judgemodel helium 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q "judge: helium (agy: gemini-helium)" <<<"$out" && ok "judgemodel selects helium" \
+  || bad "judgemodel helium rc $rc: $out"
+out=$(PATH="$TMP/bin:$PATH" "$W" judgemodel mistral-flash 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q "judge: mistral-flash (vibe: mistral-5-0-flash)" <<<"$out" \
+  && grep -qx 'ORCHESTRA_JUDGE_BACKEND=vibe' "$XDG_CONFIG_HOME/orchestra/config.env" \
+  && ok "judgemodel selects mistral-flash through vibe" || bad "judgemodel mistral-flash rc $rc: $out"
+out=$(PATH="$TMP/bin:$PATH" "$W" judge T01 --backend vibe --model mistral-5-0-flash 2>&1); rc=$?
+[ "$rc" = 0 ] && grep -q "judge: approve (vibe: mistral-5-0-flash)" <<<"$out" && ok "judge runs the vibe backend" \
+  || bad "judge vibe rc $rc: $out"
+
 printf 'judge: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]
