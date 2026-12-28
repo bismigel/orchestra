@@ -142,10 +142,11 @@ load_config() {
   ORCHESTRA_QUEUE_TIMEOUT=${ORCHESTRA_QUEUE_TIMEOUT:-7200}       # --queue: max seconds to wait for a slot
   ORCHESTRA_QUEUE_POLL=${ORCHESTRA_QUEUE_POLL:-5}                # --queue: seconds between slot checks
   ORCHESTRA_JUDGE_PROFILE=${ORCHESTRA_JUDGE_PROFILE:-frontier}   # `judge`: an independent pi model profile
-  ORCHESTRA_JUDGE_BACKEND=${ORCHESTRA_JUDGE_BACKEND:-pi}         # `judge`: pi | agy
-  ORCHESTRA_JUDGE_MODEL=${ORCHESTRA_JUDGE_MODEL:-}               # `judge` on agy: claude-opus-5-5 | gemini-4-neon
+  ORCHESTRA_JUDGE_BACKEND=${ORCHESTRA_JUDGE_BACKEND:-pi}         # `judge`: pi | agy | vibe
+  ORCHESTRA_JUDGE_MODEL=${ORCHESTRA_JUDGE_MODEL:-}               # `judge` on agy/vibe: claude-opus-5-5 | gemini-4-neon | gemini-helium | mistral-5-0-flash
   ORCHESTRA_JUDGE_EFFORT=${ORCHESTRA_JUDGE_EFFORT:-medium}       # `judge` on agy: low|medium|high|xhigh|max
-  ORCHESTRA_AGY_BIN=${ORCHESTRA_AGY_BIN:-agy}                    # `judge` on agy: the CLI
+  ORCHESTRA_AGY_BIN=${ORCHESTRA_AGY_BIN:-agy}                    # `judge` / worker on agy: the CLI
+  ORCHESTRA_VIBE_BIN=${ORCHESTRA_VIBE_BIN:-}                     # `judge` / worker on vibe: the CLI (default: vibe on PATH or uv tools)
   ORCHESTRA_JUDGE_TIMEOUT=${ORCHESTRA_JUDGE_TIMEOUT:-300}        # `judge`: seconds for the review turn
   ORCHESTRA_JUDGE_MAX_DIFF=${ORCHESTRA_JUDGE_MAX_DIFF:-120000}   # `judge`: bytes of diff sent (then truncated)
   # GPU lane (malunggay-ai): one model holds the card, so a profile on a lane that is not loaded cannot start.
@@ -1356,7 +1357,7 @@ build_sandbox() {
   for pair in $ro_binds; do src=${pair%%:*}; dst=${pair#*:}; src=${src/#\~/$HOME}; dst=${dst/#\~/$home}
     [ -e "$src" ] || [ "${DRY_RUN:-}" = 1 ] || mkdir -p "$src"; _sb+=(--ro-bind "$src" "$dst"); done
   for pair in $ORCHESTRA_RW_BINDS; do src=${pair%%:*}; dst=${pair#*:}; src=${src/#\~/$HOME}; dst=${dst/#\~/$home}
-    [ "${DRY_RUN:-}" = 1 ] || mkdir -p "$src"; _sb+=(--bind "$src" "$dst"); done
+    [ -e "$src" ] || [ "${DRY_RUN:-}" = 1 ] || mkdir -p "$src"; _sb+=(--bind "$src" "$dst"); done
   if [ -n "${EGRESS_SOCK:-}" ]; then
     _sb+=(--bind "$EGRESS_SOCK" /run/orchestra-egress.sock
           --ro-bind "$ORCHESTRA_HERE/lib/egress_forward.py" /run/orchestra-egress-forward.py)
@@ -1875,14 +1876,19 @@ cmd_judgemodel() {
   case "$want" in
     claude) newbackend=agy; newmodel=${ORCHESTRA_CLAUDE_MODEL:-claude-opus-5-5}; storemodel=$newmodel ;;
     gemini) newbackend=agy; newmodel=${ORCHESTRA_GEMINI_MODEL:-gemini-4-neon}; storemodel=$newmodel ;;
+    helium) newbackend=agy; newmodel=${ORCHESTRA_HELIUM_MODEL:-gemini-helium}; storemodel=$newmodel ;;
+    mistral-flash) newbackend=vibe; newmodel=${ORCHESTRA_MISTRAL_FLASH_MODEL:-mistral-5-0-flash}; storemodel=$newmodel ;;
+    mistral-nano) newbackend=vibe; newmodel=${ORCHESTRA_MISTRAL_NANO_MODEL:-mistral-5-0-nano}; storemodel=$newmodel ;;
     *)
       newprofile=$want
       newmodel=$(judge_profile "$want" "${repo:-/nonexistent-orchestra}")
-      [ -n "$newmodel" ] || die "unknown model profile '$want' (profiles are the case labels in $g; or claude / gemini)"
+      [ -n "$newmodel" ] || die "unknown model profile '$want' (profiles are the case labels in $g; or claude / gemini / helium / mistral-flash / mistral-nano)"
       ;;
   esac
   if [ "$newbackend" = agy ]; then
     command -v "${ORCHESTRA_AGY_BIN:-agy}" >/dev/null 2>&1 || die "agy is not on PATH (set ORCHESTRA_AGY_BIN)"
+  elif [ "$newbackend" = vibe ]; then
+    vibe_judge_bin >/dev/null
   fi
   [ -f "$g" ] || die "no user config at $g (copy config/config.example.env to start one)"
   python3 -I - "$g" "$newbackend" "$newprofile" "$storemodel" <<'PY'
@@ -2288,9 +2294,16 @@ cmd_doctor() {
   case "$ORCHESTRA_HARNESS" in */*) hf=$(realpath -m "$ORCHESTRA_HARNESS") ;; esac
   if [ -f "$hf" ]; then
     ok_ "harness $ORCHESTRA_HARNESS ($hf)"
-    if [ "$ORCHESTRA_HARNESS" = pi ]; then
-      if command -v pi >/dev/null; then ok_ "pi $(pi --version 2>/dev/null | head -1) at $(command -v pi)"; else fail_ "pi is not on PATH"; fi
-    fi
+    case "$ORCHESTRA_HARNESS" in
+      pi)
+        if command -v pi >/dev/null; then ok_ "pi $(pi --version 2>/dev/null | head -1) at $(command -v pi)"; else fail_ "pi is not on PATH"; fi ;;
+      agy)
+        local abin=${ORCHESTRA_AGY_BIN:-agy}
+        if command -v "$abin" >/dev/null; then ok_ "agy at $(command -v "$abin")"; else fail_ "agy is not on PATH (set ORCHESTRA_AGY_BIN)"; fi ;;
+      vibe)
+        local vbin
+        if vbin=$(vibe_judge_bin 2>/dev/null); then ok_ "vibe at $vbin"; else fail_ "vibe is not on PATH (set ORCHESTRA_VIBE_BIN)"; fi ;;
+    esac
     if [ -n "$(progress_script "$hf")" ]; then ok_ "progress reader: live progress and ORCHESTRA_MAX_COST available"
     else warn_ "no progress reader for this harness: no live progress, ORCHESTRA_MAX_COST cannot be used"; fi
   else fail_ "harness '$ORCHESTRA_HARNESS' not found ($hf)"; fi
@@ -2385,7 +2398,7 @@ cmd_doctor() {
   fi
   local pair src
   for pair in $ORCHESTRA_RW_BINDS $ORCHESTRA_RO_BINDS; do src=${pair%%:*}; src=${src/#\~/$HOME}
-    [ -d "$src" ] || warn_ "bind source $src does not exist yet (it will be created)"; done
+    [ -e "$src" ] || warn_ "bind source $src does not exist yet (it will be created)"; done
   if [ -n "${ORCHESTRA_MAX_COST:-}" ]; then
     if [[ $ORCHESTRA_MAX_COST =~ ^[0-9]+(\.[0-9]+)?$ ]]; then ok_ "budget: at most \$$ORCHESTRA_MAX_COST per run"
     else fail_ "ORCHESTRA_MAX_COST must be a number of dollars (got '$ORCHESTRA_MAX_COST')"; fi
@@ -2520,13 +2533,31 @@ judge_profile() {
     printf '%s' "${ORCHESTRA_MODEL:-}" )
 }
 
-# judge_name_for_model <model>: the short picker name for an agy model.
+# judge_name_for_model <model>: the short picker name for an agy/vibe model.
 judge_name_for_model() {
   case "$1" in
     claude*) printf 'claude' ;;
+    gemini-helium*) printf 'helium' ;;
     gemini*) printf 'gemini' ;;
+    mistral-5-0-flash*|vibe/mistral-5-0-flash*) printf 'mistral-flash' ;;
+    mistral-5-0-nano*|vibe/mistral-5-0-nano*) printf 'mistral-nano' ;;
     *) printf '%s' "$1" ;;
   esac
+}
+
+vibe_judge_bin() {
+  if [ -n "${ORCHESTRA_VIBE_BIN:-}" ]; then
+    [ -x "$ORCHESTRA_VIBE_BIN" ] || die "ORCHESTRA_VIBE_BIN is not executable ($ORCHESTRA_VIBE_BIN)"
+    printf '%s' "$ORCHESTRA_VIBE_BIN"
+    return 0
+  fi
+  if command -v vibe >/dev/null 2>&1; then
+    command -v vibe
+    return 0
+  fi
+  local candidate="$HOME/.local/share/uv/tools/mistral-vibe/bin/vibe"
+  [ -x "$candidate" ] && { printf '%s' "$candidate"; return 0; }
+  die "vibe is not on PATH (set ORCHESTRA_VIBE_BIN)"
 }
 
 # judge_verdict <answer-file> <out-json> <name> <backend/model>: parse the reviewer's answer, write judge.json, print.
@@ -2585,7 +2616,7 @@ cmd_judge() {
     -*) die "unknown option $1" ;;
     *) [ -z "$task" ] || die "one task id only"; task=$1; shift ;;
   esac; done
-  [ -n "$task" ] || die "usage: orchestra-worker judge <task-id> [--profile <name>|--backend agy --model <m>] [--worktree <dir>] [--dry-run] [--json]"
+  [ -n "$task" ] || die "usage: orchestra-worker judge <task-id> [--profile <name>|--backend agy|vibe --model <m>] [--worktree <dir>] [--dry-run] [--json]"
   local repo state; task_setup "$task" "$wt"
   backend=${backend:-${ORCHESTRA_JUDGE_BACKEND:-pi}}
   local name
@@ -2598,7 +2629,11 @@ cmd_judge() {
     agy)
       model=${model:-${ORCHESTRA_JUDGE_MODEL:-gemini-4-neon}}
       name=$(judge_name_for_model "$model") ;;
-    *) die "unknown judge backend '$backend' (pi | agy)" ;;
+    vibe)
+      model=${model:-${ORCHESTRA_VIBE_MODEL:-mistral-5-0-flash}}
+      model=${model#vibe/}
+      name=$(judge_name_for_model "$model") ;;
+    *) die "unknown judge backend '$backend' (pi | agy | vibe)" ;;
   esac
 
   local spec report diff f
@@ -2642,6 +2677,29 @@ except Exception as e:
 if d.get("status") != "SUCCESS":
     sys.stderr.write("agy status %s: %s\n" % (d.get("status"), d.get("error", ""))); raise SystemExit(2)
 open(sys.argv[2], "w").write(d.get("response", ""))
+PY
+  elif [ "$backend" = vibe ]; then
+    local vibe; vibe=$(vibe_judge_bin)
+    out=$(cd "$wt" && timeout "${ORCHESTRA_JUDGE_TIMEOUT:-300}" "$vibe" --workdir "$wt" -p "$prompt" \
+          --output json --model "$model" --auto-approve --enabled-tools read_file --enabled-tools grep \
+          --max-turns 10 2>"$state/judge.err") || rc=$?
+    printf '%s' "$out" > "$state/judge.backend.json"
+    [ "$rc" = 0 ] || [ -n "$out" ] || die "judge (vibe) failed (exit $rc): $(tail -1 "$state/judge.err" 2>/dev/null)"
+    python3 -I - "$state/judge.backend.json" "$state/judge.answer.txt" <<'PY' || die "judge (vibe) returned no answer: $(tail -1 "$state/judge.err" 2>/dev/null)"
+import json, sys
+try:
+    entries = json.load(open(sys.argv[1], errors="replace"))
+except Exception as e:
+    sys.stderr.write("unreadable vibe output: %s\n" % e); raise SystemExit(2)
+if not isinstance(entries, list):
+    sys.stderr.write("vibe output is not a message list\n"); raise SystemExit(2)
+text = ""
+for entry in entries:
+    if isinstance(entry, dict) and entry.get("role") == "assistant":
+        parts = [c.get("text", "") for c in (entry.get("content") or []) if isinstance(c, dict) and c.get("type") == "text"]
+        if parts:
+            text = "\n".join(parts)
+open(sys.argv[2], "w").write(text)
 PY
   else
     out=$(cd "$wt" && timeout "${ORCHESTRA_JUDGE_TIMEOUT:-300}" \
