@@ -3,7 +3,7 @@
 # Provides harness_argv, harness_models_used, and harness_usage (docs/adding-a-harness.md).
 
 harness_argv() {
-  local -n _argv=$1; local task=$2 state=$3 prompt=$4
+  local -n _argv=$1; local _task=$2 state=$3 prompt=$4
   local agy_cmd=${ORCHESTRA_AGY_BIN:-agy}
   command -v "$agy_cmd" >/dev/null || die "agy not found on PATH (set ORCHESTRA_AGY_BIN)"
   local agy_bin; agy_bin=$(readlink -f "$(command -v "$agy_cmd")")

@@ -28,6 +28,7 @@ args_out=$(
   ORCHESTRA_MODEL="agy/gemini-helium" ORCHESTRA_THINKING="off"
   # shellcheck disable=SC1091
   . "$ROOT/lib/harness/agy.sh"
+  declare -a argv=()
   harness_argv argv "T1" "$TMP/state" "hello"
   printf '%s\n' "${argv[@]}"
 )
@@ -40,6 +41,7 @@ grep -qx 'gemini-helium' <<<"$args_out" && grep -qx 'none' <<<"$args_out" \
   PATH="$TMP/bin:$PATH"
   ORCHESTRA_MODEL="agy/gemini-helium" ORCHESTRA_THINKING="low"
   . "$ROOT/lib/harness/agy.sh"
+  declare -a argv=()
   harness_argv argv "T1" "$TMP/state" "hello"
   "${argv[@]}" > "$TMP/state/runs/run-1.events.jsonl"
 )
@@ -64,6 +66,7 @@ resume_args=$(
   PATH="$TMP/bin:$PATH"
   ORCHESTRA_MODEL="agy/gemini-helium" ORCHESTRA_THINKING="low"
   . "$ROOT/lib/harness/agy.sh"
+  declare -a argv=()
   harness_argv argv "T1" "$TMP/state" "follow-up"
   printf '%s\n' "${argv[@]}"
 )
@@ -105,6 +108,7 @@ chmod +x "$TMP/bin/vibe"
   PATH="$TMP/bin:$PATH"
   ORCHESTRA_MODEL="vibe/mistral-5-0-nano" ORCHESTRA_THINKING="minimal"
   . "$ROOT/lib/harness/vibe.sh"
+  declare -a argv=()
   harness_argv argv "T2" "$TMP/vstate" "hello"
   "${argv[@]}" > "$TMP/vstate/runs/run-1.events.jsonl"
 )
@@ -129,6 +133,7 @@ vresume=$(
   PATH="$TMP/bin:$PATH"
   ORCHESTRA_MODEL="vibe/mistral-5-0-nano" ORCHESTRA_THINKING="low"
   . "$ROOT/lib/harness/vibe.sh"
+  declare -a argv=()
   harness_argv argv "T2" "$TMP/vstate" "follow-up"
   printf '%s\n' "${argv[@]}"
 )
