@@ -26,15 +26,19 @@ recommended answer the human can just accept. Cover: who uses it and for what, w
 deadline, hosting, data sensitivity (personal data? money?), hard constraints, what it must not do. Write
 `brief.md`. **Checkpoint:** the human confirms the brief.
 
-**Existing code? Map it before you ask.** When the Floorplan skill is installed (the Claude Code plugin, the pi
-package, the Codex plugin), ask for a floorplan of the repository before the first round: `floorplan/` at the root, an
-interactive map of the parts, files and endpoints that exist today, named in plain words, plus a **health check** of the
-mistakes AI-built apps usually carry (keys in code or sent to the browser, tables and storage rules anyone can read,
-endpoints with no sign-in, webhooks anyone can fake). Plan the phase against the map: what already exists goes into
-`brief.md` as measured facts, and the parts `architecture.md` names come from it. Two rules. It is a reading aid, so
-open the file behind a card before planning a change against it — a map that names a page does not prove what the page
-does. And it is never committed: the folder ignores itself, and the pack states only that the map exists and what it
-confirmed.
+**Graph-first assessment, proportionate to the work.** Before decomposition, decide whether a system graph will help:
+use one for substantial cross-component changes, migrations or unfamiliar codebases; skip it for a small, localized
+change. Map components, interfaces, data flows and external dependencies, adding trust boundaries where relevant.
+For existing systems distinguish verified facts (with paths or other evidence) from assumptions and unknowns; open
+the underlying code before relying on an edge. For new work label proposed nodes and edges as design, not facts.
+Record consequential findings and open questions in the planning pack; a graph is a review aid, not another source
+of truth. Default to a focused diagram or relationship list of only the affected parts, not a full repository map.
+
+**Floorplan is optional.** Reuse an existing map where useful, verifying relevant edges against the code; refresh it
+only when useful. Offer a full Floorplan when the human wants an interactive map, broad onboarding or a persistent map
+worth maintaining. Its first run describes every file and route and can be expensive on a large repository. A map is
+not a security audit: inspect relevant hard rules independently. `floorplan/` is not committed; record consequential
+verified findings and unresolved questions in the planning pack.
 
 ### 2. Decide
 Propose, don't ask: the stack, the architecture, the data and security rules, the MVP cut line. Each becomes a row in
@@ -47,14 +51,10 @@ One wireframe per MVP screen from `wireframe.html`: real content, empty and erro
 Number every element that matters and map each number to a story and any rule. APIs and CLIs get request/response or
 command transcripts instead. **Checkpoint:** the human has looked at them (send the file path or a preview link).
 
-**Blueprint the system, not only the screens.** With the pack's Decide phase approved and before you decompose, ask
-Floorplan for a **blueprint** with the pack as its source (`docs/plan/brief.md`, `scope.md` and `architecture.md`, not a
-paste of the chat): the same map, of the parts, files, endpoints and screens the plan will need, every card marked as a
-plan. Its design review lists what the plan still leaves open — turn each one into a row in `decisions.md` (or an
-explicit assumption in the brief) before Decompose, then ask it to redraw from the updated pack. The blueprint is
-derived from the pack: when the two disagree, the pack wins. Wireframes stay the screen-level artifact; the blueprint is
-the system-level one. Once tasks land, "update the floorplan" re-reads only what changed and marks the cards the wave
-touched, which makes the next phase's Discover cheap.
+**Review the system, not only the screens.** Before decomposition, review the focused system sketch for missing
+interfaces, assumptions and open questions. Record decisions or explicit assumptions in the pack. If the human opts
+for a Floorplan blueprint, use the approved brief, scope and architecture as its source, mark it as proposed, and
+resolve its relevant open questions in the pack. The pack wins if the blueprint disagrees.
 
 ### 4. Decompose
 Turn stories into tasks of one worker run each (rule of thumb ≤ 8 files, ≤ 400 changed lines; a scout's `size`
@@ -62,6 +62,14 @@ estimate tells you when a draft is over). For each: delegation
 class, Owns (disjoint unless chained), Touches with rules, decisions, worker-runnable acceptance, orchestrator checks,
 out of scope. Group into waves; chain tasks that must edit the same file. Contracts (shared interfaces, schema,
 deploy config) get their own tasks done by the orchestrator first.
+
+For a substantial plan, include a lightweight task dependency graph in `BOARD.md` (Mermaid or a plain-text diagram),
+derived from the task files' `depends` fields, not a separately maintained set of dependencies. Label task IDs and
+statuses, flag unknown dependencies and cycles for correction, and identify the ready tasks and critical path, or
+state when the critical path is uncertain. Check `Owns` overlaps as well: no dependency edge alone does not make two
+tasks safe to run in parallel. Update the graph and waves when task dependencies, statuses or ownership change; the
+task specs win if they disagree. For a small plan, a task list can suffice. This is a planning review step, not a
+claim that a graph generator or automatic cycle checker exists.
 
 Once the task files and `BOARD.md` exist, run `orchestra-worker board sync` to mirror them to the repository's forge:
 issues + `orchestra`/`status:*`/`delegation:*` labels + `wave-<w>` milestones (Forgejo 17 has no projects/boards API;
@@ -72,7 +80,8 @@ is a one-way mirror: `ORCHESTRA_BOARD=off`, no forge remote, no token or an unre
 markdown board only.
 
 ### 5. Check
-Run `refine all`. Write `AGENTS.md`/`CLAUDE.md` from decisions and hard rules, and `.orchestra/config.env`. The pack
+Run `refine all`. For a substantial plan, recheck the task graph against the specs, resolve unknown dependencies and
+cycles, and verify proposed parallel tasks have safe ownership. Write `AGENTS.md`/`CLAUDE.md` from decisions and hard rules, and `.orchestra/config.env`. The pack
 is done when the first wave is ready and `orchestra-task lint` passes.
 
 ## `refine`: make tasks ready
@@ -113,7 +122,7 @@ Planning is judgment, but plenty of it is legwork a worker does for cents. Deleg
 Keep: the brief, decisions, scope and MVP line, classification, risky test rows, lessons.
 
 ## After each landed task
-Set `status: done` in the task file and run `orchestra-worker board sync`: it closes the forge issue (when the forge
+Set `status: done` in the task file, refresh any task graph and waves that change, and run `orchestra-worker board sync`: it closes the forge issue (when the forge
 layer is on; otherwise the local board is unchanged).
 
 Add a line to `docs/work/lessons.md` for every spec gap the review found: what the spec missed, and the rule that
